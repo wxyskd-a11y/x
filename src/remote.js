@@ -19,16 +19,39 @@ function commandExists(cmdName) {
         windowsHide: true,
       });
       const first = out.split(/\r?\n/).map((s) => s.trim()).find(Boolean);
-      return first || null;
+      if (first) return first;
+    } else {
+      const out = execFileSync('which', [cmdName], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+      const first = out.trim().split(/\r?\n/)[0];
+      if (first) return first;
     }
-    const out = execFileSync('which', [cmdName], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    return out.trim().split(/\r?\n/)[0] || null;
   } catch (_) {
-    return null;
+    // Fallback to well-known Windows install directories below
   }
+
+  if (process.platform === 'win32') {
+    const pf86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)';
+    const pf = process.env.ProgramFiles || 'C:\\Program Files';
+    const fallbacks = {
+      cloudflared: [
+        path.join(pf86, 'cloudflared', 'cloudflared.exe'),
+        path.join(pf, 'cloudflared', 'cloudflared.exe'),
+      ],
+      tailscale: [
+        path.join(pf, 'Tailscale', 'tailscale.exe'),
+        path.join(pf86, 'Tailscale', 'tailscale.exe'),
+      ],
+    };
+    for (const candidate of fallbacks[cmdName] || []) {
+      if (fs.existsSync(candidate)) {
+        return candidate;
+      }
+    }
+  }
+  return null;
 }
 
 function hasConfiguredStudioAccount(authPath = DEFAULT_AUTH_PATH) {
