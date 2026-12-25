@@ -16,6 +16,7 @@ data/sandbox/
 data/analytics/
 data/inbox/
 data/x_tokens.json
+data/studio_auth.json
 
 # Backups, locks, journals & atomic temp files
 *.tmp

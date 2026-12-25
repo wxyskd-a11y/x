@@ -18,6 +18,7 @@ const { prepareFormalDraft } = require('../src/run');
 const { isXCircuitOpen, resetXCircuit, saveXTokens } = require('../src/x_api');
 const { syncMetricsFromX } = require('../src/analytics');
 const { createStudioServer } = require('../src/studio');
+const { reviewDraftWithGemini } = require('../src/gemini_reviewer');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -56,9 +57,9 @@ function httpJsonRequest(port, method, reqPath, bodyObj = null, extraHeaders = {
         res.on('data', (c) => { data += c; });
         res.on('end', () => {
           try {
-            resolve({ status: res.statusCode, body: JSON.parse(data), raw: data });
+            resolve({ status: res.statusCode, headers: res.headers, body: JSON.parse(data), raw: data });
           } catch (_) {
-            resolve({ status: res.statusCode, body: null, raw: data });
+            resolve({ status: res.statusCode, headers: res.headers, body: null, raw: data });
           }
         });
       }
@@ -512,44 +513,157 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
   }
 });
 
-// 5. 局域网模式（--lan）口令安全校验：无口令 401，带正确口令 200
-test('Studio 局域网安全：--lan 模式无口令拒绝 API 访问，携带口令放行', async () => {
+// 5. 局域网账号密码登录（首次初始化 + scrypt + 30天 HttpOnly Cookie + 退出重登）与 Gemini 交叉审稿
+test('Studio 账号登录与 Gemini 交叉审稿：setup/login/cookie/logout + Gemini API 审稿 GPT 稿件', async () => {
   const dir = createTempDir();
   const ideasPath = path.join(dir, 'ideas.json');
-  saveIdeasAtomic(ideasPath, []);
+  const draftsDir = path.join(dir, 'drafts');
+  const authPath = path.join(dir, 'studio_auth.json');
+  saveIdeasAtomic(ideasPath, [
+    {
+      id: 'idea_g1',
+      status: 'pending',
+      priority: 1,
+      category: '踩坑避雷',
+      style: '吐槽',
+      idea: '写 C 语言指针写崩溃了，让 GPT 和 Gemini 改 ECHO 又互相覆盖。',
+      facts: ['在学 C 语言指针', '俩 AI 同时改了代码'],
+      max_recycles: 3,
+      cooldown_hours: 168,
+      post_count: 0,
+      last_posted_at: null,
+      history: [],
+    },
+  ]);
+
+  let sawApiKeyHeader = false;
+  let sawKeyInUrl = false;
+  const mockGeminiFetch = async (url, init) => {
+    if (String(url).includes('test-gemini-secret')) sawKeyInUrl = true;
+    if (init && init.headers && init.headers['x-goog-api-key'] === 'test-gemini-secret') {
+      sawApiKeyHeader = true;
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    pass: true,
+                    recommended_variant: 'banter',
+                    verdict: '吐槽版够毒舌且贴合大一大学牲人设，未编造事实。',
+                    variant_notes: [
+                      { variant: 'original', score: 8, comment: '直白稳妥' },
+                      { variant: 'banter', score: 9, comment: '反差感和补刀最到位' },
+                      { variant: 'technical', score: 8, comment: '边界清楚' },
+                    ],
+                    risks: [],
+                    suggestions: ['发之前顺手把本地路径遮一下'],
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      }),
+    };
+  };
+
+  const prevGemKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'test-gemini-secret';
+
   const server = createStudioServer({
     ideasPath,
-    draftsDir: path.join(dir, 'drafts'),
+    draftsDir,
     analyticsDir: path.join(dir, 'analytics'),
     mediaDir: path.join(dir, 'media'),
+    authPath,
     lan: true,
-    accessToken: 'campus_wifi_guard_token',
+    mockLlm: true,
+    geminiFetchFn: mockGeminiFetch,
+    disableNotifyNetwork: true,
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const port = server.address().port;
 
   try {
-    // 静态壳页面允许加载以便输入口令
-    const page = await httpJsonRequest(port, 'GET', '/');
-    assert.strictEqual(page.status, 200);
+    // 首次启动未设账号：needsSetup=true，/api/state 返回 401
+    const st0 = await httpJsonRequest(port, 'GET', '/api/auth/status');
+    assert.strictEqual(st0.status, 200);
+    assert.strictEqual(st0.body.needsSetup, true);
+    assert.strictEqual(st0.body.authenticated, false);
 
-    // 无口令调用 /api/state 返回 401
     const unauth = await httpJsonRequest(port, 'GET', '/api/state');
     assert.strictEqual(unauth.status, 401);
 
-    // 错误口令返回 401
-    const wrong = await httpJsonRequest(port, 'GET', '/api/state', null, {
-      'X-Studio-Token': 'wrong_token',
+    // 首次设置账号密码 -> 自动签发 30 天 HttpOnly Cookie
+    const setupRes = await httpJsonRequest(port, 'POST', '/api/auth/setup', {
+      username: 'echo',
+      password: 'my_strong_pass_123',
     });
-    assert.strictEqual(wrong.status, 401);
+    assert.strictEqual(setupRes.status, 200);
+    const setCookie = (setupRes.headers['set-cookie'] || [])[0] || '';
+    assert.ok(setCookie.includes('echo_session=') && setCookie.includes('HttpOnly'));
+    const cookieHeader = setCookie.split(';')[0];
 
-    // 正确口令放行并返回 lan.enabled=true
-    const ok = await httpJsonRequest(port, 'GET', '/api/state', null, {
-      'X-Studio-Token': 'campus_wifi_guard_token',
+    // 禁止重复 setup
+    const setupAgain = await httpJsonRequest(port, 'POST', '/api/auth/setup', {
+      username: 'hacker',
+      password: '123456',
     });
-    assert.strictEqual(ok.status, 200);
-    assert.strictEqual(ok.body.lan.enabled, true);
+    assert.strictEqual(setupAgain.status, 400);
+
+    // 带 Cookie 访问成功
+    const okState = await httpJsonRequest(port, 'GET', '/api/state', null, { Cookie: cookieHeader });
+    assert.strictEqual(okState.status, 200);
+    assert.strictEqual(okState.body.username, 'echo');
+
+    // 错密码登录 401，正确密码登录 200
+    const badLogin = await httpJsonRequest(port, 'POST', '/api/auth/login', {
+      username: 'echo',
+      password: 'wrong_password',
+    });
+    assert.strictEqual(badLogin.status, 401);
+
+    const goodLogin = await httpJsonRequest(port, 'POST', '/api/auth/login', {
+      username: 'echo',
+      password: 'my_strong_pass_123',
+    });
+    assert.strictEqual(goodLogin.status, 200);
+    const freshCookie = ((goodLogin.headers['set-cookie'] || [])[0] || '').split(';')[0];
+
+    // 生成正式三版候选并触发 Gemini 交叉审稿
+    const prep = await httpJsonRequest(port, 'POST', '/api/prepare', { mockLlm: true }, { Cookie: freshCookie });
+    assert.strictEqual(prep.status, 200);
+    const draftId = prep.body.draft.draft_id;
+    assert.ok(prep.body.draft.gemini_review && prep.body.draft.gemini_review.recommended_variant === 'banter');
+    assert.strictEqual(sawApiKeyHeader, true, 'Gemini API Key 必须通过请求头传递');
+    assert.strictEqual(sawKeyInUrl, false, 'Gemini API Key 绝不能拼在 URL 中');
+
+    // 手动单独再触发一次 Gemini 审稿接口
+    const reRev = await httpJsonRequest(
+      port,
+      'POST',
+      `/api/drafts/${encodeURIComponent(draftId)}/gemini-review`,
+      {},
+      { Cookie: freshCookie }
+    );
+    assert.strictEqual(reRev.status, 200);
+    assert.strictEqual(reRev.body.review.ok, true);
+    assert.strictEqual(reRev.body.review.recommended_variant, 'banter');
+
+    // 直接单元测试未配置 key 时优雅跳过
+    delete process.env.GEMINI_API_KEY;
+    const skipped = await reviewDraftWithGemini(prep.body.draft, null, { apiKey: '' });
+    assert.strictEqual(skipped.ok, false);
+    assert.strictEqual(skipped.skipped, true);
   } finally {
+    if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemKey;
     await new Promise((resolve) => server.close(resolve));
     cleanupTempDir(dir);
   }

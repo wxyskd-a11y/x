@@ -338,6 +338,16 @@ function markDraftRecorded(draftsDir, draftId, tweetId, postedAt = new Date().to
   return saveDraft(draftsDir, next);
 }
 
+function attachGeminiReview(draftsDir, draftId, reviewResult) {
+  const draft = loadDraft(draftsDir, draftId);
+  const next = {
+    ...draft,
+    gemini_review: reviewResult,
+    updated_at: new Date().toISOString(),
+  };
+  return saveDraft(draftsDir, next);
+}
+
 function promoteDraftToStyleExample(draftsDir, draftId, examplesPath, options = {}) {
   const draft = loadDraft(draftsDir, draftId);
   if (draft.is_sandbox && options.allowSandbox !== true) {
@@ -386,5 +396,6 @@ module.exports = {
   verifyApprovalIntegrity,
   rejectDraft,
   markDraftRecorded,
+  attachGeminiReview,
   promoteDraftToStyleExample,
 };

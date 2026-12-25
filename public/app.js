@@ -1,18 +1,6 @@
 'use strict';
 
 (function () {
-  const TOKEN_STORAGE_KEY = 'x_auto_echo_lan_token';
-
-  // 若通过带 ?token=... 的局域网链接扫码/点击进入，自动保存口令并清理 URL 栏
-  const urlParams = new URLSearchParams(window.location.search);
-  const queryToken = urlParams.get('token');
-  if (queryToken) {
-    localStorage.setItem(TOKEN_STORAGE_KEY, queryToken.trim());
-    urlParams.delete('token');
-    const cleanUrl = window.location.pathname + (urlParams.toString() ? `?${urlParams}` : '');
-    window.history.replaceState({}, '', cleanUrl);
-  }
-
   const appState = {
     activeTab: 'intake',
     category: '踩坑避雷',
@@ -25,11 +13,11 @@
     drafts: [],
     analytics: null,
     lanInfo: null,
+    authMode: 'login',
+    authRequired: false,
+    username: null,
+    geminiConfigured: false,
   };
-
-  function getAuthToken() {
-    return localStorage.getItem(TOKEN_STORAGE_KEY) || '';
-  }
 
   function esc(str) {
     return String(str == null ? '' : str)
@@ -78,22 +66,35 @@
     }
   }
 
+  function showAuthModal(needsSetup) {
+    appState.authMode = needsSetup ? 'setup' : 'login';
+    document.getElementById('authTitle').textContent = needsSetup
+      ? '✨ 首次设置你的登录账号'
+      : '🔒 登录 X-Auto-Echo 工作台';
+    document.getElementById('authDesc').textContent = needsSetup
+      ? '只需设置一次账号和密码，以后在手机和电脑输入账号登录，30 天内免重登。'
+      : '输入你设置的账号和密码（支持手机浏览器自动填充，登录一次 30 天有效）。';
+    document.getElementById('btnAuthSubmit').textContent = needsSetup ? '创建账号并登录' : '登录';
+    document.getElementById('authPassword').setAttribute(
+      'autocomplete',
+      needsSetup ? 'new-password' : 'current-password'
+    );
+    document.getElementById('authError').hidden = true;
+    document.getElementById('authModal').hidden = false;
+  }
+
   async function api(method, url, body) {
-    const headers = { 'Content-Type': 'application/json' };
-    const token = getAuthToken();
-    if (token) {
-      headers['X-Studio-Token'] = token;
-    }
     const res = await fetch(url, {
       method,
-      headers,
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     });
-    if (res.status === 401) {
-      document.getElementById('authModal').hidden = false;
-      throw new Error('需要输入局域网访问口令');
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 && !url.startsWith('/api/auth/')) {
+      showAuthModal(data.needsSetup === true);
+      throw new Error('请先登录账号');
     }
-    const data = await res.json();
     if (!res.ok || data.ok === false) {
       throw new Error(data.error || `HTTP ${res.status}`);
     }
@@ -101,9 +102,7 @@
   }
 
   function mediaUrl(filename) {
-    const token = getAuthToken();
-    const base = `/api/media/${encodeURIComponent(filename)}`;
-    return token ? `${base}?token=${encodeURIComponent(token)}` : base;
+    return `/api/media/${encodeURIComponent(filename)}`;
   }
 
   function switchTab(tabName) {
@@ -376,20 +375,39 @@
 
     box.innerHTML = filtered
       .map((d) => {
+        const gem = d.gemini_review || null;
         const candsHtml = (d.candidates || [])
           .map((c) => {
             const sel = c.variant === d.selected_variant ? ' selected' : '';
             const warnTags = (c.banned_warnings || []).map((w) => `套话:${w.phrase}`).join(' ');
+            const isGemPick = gem && gem.ok && gem.recommended_variant === c.variant;
+            const noteObj =
+              gem && Array.isArray(gem.variant_notes)
+                ? gem.variant_notes.find((vn) => vn.variant === c.variant)
+                : null;
             return `<div class="cand${sel}" data-action="select" data-id="${esc(d.draft_id)}" data-variant="${esc(c.variant)}">
               <div class="ctop">
-                <strong>${esc(c.label || c.variant)} · ${esc(c.hook || '')}</strong>
+                <strong>${esc(c.label || c.variant)} · ${esc(c.hook || '')}${isGemPick ? '<span class="cand-rec-tag">💎 Gemini推荐</span>' : ''}</strong>
                 <span>${c.weighted_length || 0}/280</span>
               </div>
               <div class="cbody">${esc(c.text)}</div>
+              ${noteObj ? `<div class="muted" style="margin-top:6px;color:#9bd6ff;font-size:11.5px;">💎 ${noteObj.score ? `${noteObj.score}/10 · ` : ''}${esc(noteObj.comment)}</div>` : ''}
               ${warnTags ? `<div class="muted" style="margin-top:6px;color:#ffd400;font-size:11px;">⚠ ${esc(warnTags)}</div>` : ''}
             </div>`;
           })
           .join('');
+
+        const geminiPanelHtml = gem && gem.ok
+          ? `<div class="gemini-box">
+              <div class="ghead">
+                <span>💎 Gemini 交叉审稿（${esc(gem.reviewer || 'gemini')}）</span>
+                <span>${gem.pass ? '✅ 通过' : '⚠ 有风险'} · 推荐：${esc(gem.recommended_variant || '未指定')}</span>
+              </div>
+              <div>${esc(gem.verdict || '')}</div>
+              ${Array.isArray(gem.risks) && gem.risks.length ? `<ul style="margin:6px 0 0 18px;padding:0;color:#ff9ba2;">${gem.risks.map((r) => `<li>[${esc(r.type || '风险')}] ${esc(r.detail || '')}</li>`).join('')}</ul>` : ''}
+              ${Array.isArray(gem.suggestions) && gem.suggestions.length ? `<ul style="margin:6px 0 0 18px;padding:0;color:#c7d4e0;">${gem.suggestions.map((s) => `<li>${esc(s)}</li>`).join('')}</ul>` : ''}
+            </div>`
+          : '';
 
         const curLen = weightedLen(d.final_text);
         const pct = Math.min(100, Math.round((curLen / 280) * 100));
@@ -415,10 +433,12 @@
             </div>
           </div>
           <textarea class="draft-editor" rows="4">${esc(d.final_text)}</textarea>
+          ${geminiPanelHtml}
           ${notes ? `<ul class="muted" style="margin:8px 0 0 18px;padding:0;font-size:12px;">${notes}</ul>` : ''}
           <div class="row draft-actions">
             <button type="button" class="btn good sm" data-action="approve" data-id="${esc(d.draft_id)}">✓ 批准并锁哈希</button>
             <button type="button" class="btn primary sm" data-action="copy" data-id="${esc(d.draft_id)}">📋 复制去 X 发</button>
+            <button type="button" class="btn sec sm" data-action="gemini-review" data-id="${esc(d.draft_id)}">💎 让 Gemini 审稿</button>
             <button type="button" class="btn warn sm" data-action="publish" data-id="${esc(d.draft_id)}" ${canPublish ? '' : 'disabled'}>🚀 X API 发此条</button>
             <button type="button" class="btn sec sm" data-action="save-edit" data-id="${esc(d.draft_id)}">保存手改</button>
             <button type="button" class="btn sec sm" data-action="learn" data-id="${esc(d.draft_id)}">★ 记为我的文风</button>
@@ -469,6 +489,16 @@
       } else if (action === 'learn') {
         const res = await api('POST', `/api/drafts/${encodeURIComponent(id)}/learn-style`, {});
         toast(res.added ? '已加入本人认可文风样例库！' : '文风库里已有相同句子');
+      } else if (action === 'gemini-review') {
+        el.disabled = true;
+        toast('正在调用 Gemini 交叉审核 GPT 稿件...', 15000);
+        try {
+          const revRes = await api('POST', `/api/drafts/${encodeURIComponent(id)}/gemini-review`, {});
+          toast(`Gemini 审稿完成！推荐：${revRes.review.recommended_variant || '见卡片'}`);
+          await loadState();
+        } finally {
+          el.disabled = false;
+        }
       } else if (action === 'reject') {
         await api('POST', `/api/drafts/${encodeURIComponent(id)}/reject`, { reason: '工作台退回' });
         toast('已退回草稿');
@@ -591,13 +621,30 @@
     }
   });
 
-  // 局域网访问弹层与口令登录
-  document.getElementById('btnAuthSubmit').addEventListener('click', async () => {
-    const val = document.getElementById('authTokenInput').value.trim();
-    if (!val) return;
-    localStorage.setItem(TOKEN_STORAGE_KEY, val);
-    document.getElementById('authModal').hidden = true;
-    await loadState();
+  // 账号密码登录 / 首次初始化提交
+  document.getElementById('authForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const errEl = document.getElementById('authError');
+    errEl.hidden = true;
+    const username = document.getElementById('authUsername').value.trim();
+    const password = document.getElementById('authPassword').value;
+    const endpoint = appState.authMode === 'setup' ? '/api/auth/setup' : '/api/auth/login';
+    try {
+      await api('POST', endpoint, { username, password });
+      document.getElementById('authPassword').value = '';
+      document.getElementById('authModal').hidden = true;
+      toast(appState.authMode === 'setup' ? '账号创建成功，已登录（30天免重登）' : `欢迎回来，${username}`);
+      await loadState();
+    } catch (err) {
+      errEl.textContent = err.message;
+      errEl.hidden = false;
+    }
+  });
+
+  document.getElementById('btnLogout').addEventListener('click', async () => {
+    await api('POST', '/api/auth/logout', {});
+    toast('已退出登录');
+    await bootstrapAuth();
   });
 
   document.getElementById('btnLanInfo').addEventListener('click', () => {
@@ -617,7 +664,7 @@
     if (!btn) return;
     try {
       await copyTextSafe(btn.getAttribute('data-copy-lan'));
-      toast('手机访问链接已复制！发到微信/QQ 手机端点击就能打开');
+      toast('手机访问地址已复制！发给手机点开用账号密码登录即可');
     } catch (err) {
       toast(err.message);
     }
@@ -639,17 +686,34 @@
       appState.ideas = data.ideas || [];
       appState.drafts = data.drafts || [];
       appState.lanInfo = data.lan || null;
+      appState.authRequired = Boolean(data.authRequired);
+      appState.username = data.username || null;
+      appState.geminiConfigured = Boolean(data.geminiConfigured);
       document.getElementById('modeBadge').textContent =
-        `${data.provider} ｜ 只发你挑的`;
+        `${data.provider}${data.geminiConfigured ? ' + Gemini审稿' : ''} ｜ 只发你挑的`;
       document.getElementById('btnLanInfo').hidden = !(data.lan && data.lan.enabled);
+      document.getElementById('btnLogout').hidden = !data.authRequired;
       renderIdeas();
       renderDrafts();
     } catch (err) {
-      if (!err.message.includes('口令')) {
+      if (!err.message.includes('登录')) {
         toast(`加载失败：${err.message}`, 4500);
       }
     }
   }
 
-  loadState();
+  async function bootstrapAuth() {
+    try {
+      const st = await api('GET', '/api/auth/status');
+      if (st.authRequired && !st.authenticated) {
+        showAuthModal(st.needsSetup === true);
+        return;
+      }
+      await loadState();
+    } catch (err) {
+      toast(`初始化失败：${err.message}`, 4500);
+    }
+  }
+
+  bootstrapAuth();
 })();

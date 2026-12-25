@@ -23,6 +23,7 @@ const { sendCandidateNotification } = require('./notify');
 const { verifyXCredentials, isXCircuitOpen, checkBudgetAndLimits } = require('./x_api');
 const {
   listDrafts,
+  loadDraft,
   getActiveDrafts,
   getActiveDraftIdeaIds,
   createDraft,
@@ -30,8 +31,10 @@ const {
   editDraft,
   approveDraft,
   rejectDraft,
+  attachGeminiReview,
   promoteDraftToStyleExample,
 } = require('./review');
+const { reviewDraftWithGemini } = require('./gemini_reviewer');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -216,6 +219,10 @@ function parseArgs(argv) {
       }
     } else if (token === '--learn-style') {
       args.reviewAction = 'learn-style';
+      args.reviewDraftId = argv[i + 1];
+      i += 1;
+    } else if (token === '--ai-review') {
+      args.reviewAction = 'ai-review';
       args.reviewDraftId = argv[i + 1];
       i += 1;
     } else if (token === '--migrate') {
@@ -603,7 +610,8 @@ function handleAddCommand(args) {
   );
 }
 
-function handleReviewCommand(args) {
+async function handleReviewCommand(args) {
+  loadDotEnv(path.join(ROOT_DIR, '.env'));
   const settings = loadSettings(args.settingsPath);
   const formalDraftsDir = args.draftsDir;
   const sandboxDraftsDir = path.join(args.sandboxDir, 'drafts');
@@ -656,6 +664,29 @@ function handleReviewCommand(args) {
   if (args.reviewAction === 'reject') {
     const updated = rejectDraft(targetDir, args.reviewDraftId, args.reviewValue);
     console.log(`[X-Auto-Echo] 已退回草稿 ${updated.draft_id}（状态=${updated.status}，原因=${updated.rejection_reason}）`);
+    return;
+  }
+
+  if (args.reviewAction === 'ai-review') {
+    const draft = loadDraft(targetDir, args.reviewDraftId);
+    const ideas = fs.existsSync(args.ideasPath) ? loadIdeas(args.ideasPath) : [];
+    const matchedIdea = ideas.find((i) => i.id === draft.idea_id) || null;
+    const rev = await reviewDraftWithGemini(draft, matchedIdea, {
+      configDir: args.configDir,
+      mock: args.mockLlm === true,
+    });
+    if (!rev.ok) {
+      console.error(`[Gemini 审稿] 未完成：${rev.error}`);
+      process.exit(1);
+    }
+    attachGeminiReview(targetDir, draft.draft_id, rev);
+    console.log(
+      [
+        `[Gemini 审稿] 已完成交叉审核（模型=${rev.reviewer}，推荐版本=${rev.recommended_variant || '无'}）`,
+        `  总评：${rev.verdict}`,
+        rev.risks.length > 0 ? `  风险点：${rev.risks.map((r) => r.detail).join('；')}` : '  风险点：无明显风险',
+      ].join('\n')
+    );
     return;
   }
 
@@ -802,7 +833,7 @@ async function prepareFormalDraft(options = {}) {
       }
 
       const primary = passed[0];
-      const { draft, deduplicated } = createDraft(draftsDir, {
+      let { draft, deduplicated } = createDraft(draftsDir, {
         selection,
         candidates: evaluatedCandidates,
         selectedCandidate: primary,
@@ -813,6 +844,20 @@ async function prepareFormalDraft(options = {}) {
         provider: draftResult.provider || 'codex-cli',
         now: effectiveNow,
       });
+
+      // 若已配置 GEMINI_API_KEY（或测试开启 mockGemini），自动让 Gemini 交叉审稿 GPT 产出的三版候选
+      let geminiReview = null;
+      if (options.skipGeminiReview !== true && (options.mockGemini === true || (process.env.GEMINI_API_KEY || '').trim())) {
+        geminiReview = await reviewDraftWithGemini(draft, selection.idea, {
+          mock: options.mockGemini === true,
+          configDir,
+          fetchFn: options.geminiFetchFn,
+          now: effectiveNow,
+        });
+        if (geminiReview && geminiReview.ok) {
+          draft = attachGeminiReview(draftsDir, draft.draft_id, geminiReview);
+        }
+      }
 
       // 同步写入预览与候选推送（推给作者选稿，不发帖！）
       await publish({
@@ -843,6 +888,7 @@ async function prepareFormalDraft(options = {}) {
         selection,
         draft,
         candidates: evaluatedCandidates,
+        geminiReview,
         notifyResult,
       };
     },
@@ -870,7 +916,7 @@ async function main() {
       return;
     }
     if (args.mode === 'review') {
-      handleReviewCommand(args);
+      await handleReviewCommand(args);
       return;
     }
     if (args.mode === 'migrate') {

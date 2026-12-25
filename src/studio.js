@@ -11,14 +11,18 @@ const {
   loadSettings,
   loadIdeas,
   saveIdeasAtomic,
+  saveJsonAtomic,
+  readJson,
   addIdeaToStore,
 } = require('./store');
 const {
   listDrafts,
+  loadDraft,
   selectCandidate,
   editDraft,
   approveDraft,
   rejectDraft,
+  attachGeminiReview,
   promoteDraftToStyleExample,
 } = require('./review');
 const { getWeightedLength } = require('./guardrails');
@@ -26,9 +30,13 @@ const { publishApprovedDraft } = require('./publisher');
 const { prepareFormalDraft } = require('./run');
 const { buildAnalyticsReportData } = require('./analytics');
 const { loadInsights, approveInsight, revokeInsight } = require('./insights');
+const { reviewDraftWithGemini } = require('./gemini_reviewer');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const DEFAULT_AUTH_PATH = path.join(ROOT_DIR, 'data', 'studio_auth.json');
+const SESSION_COOKIE_NAME = 'echo_session';
+const SESSION_TTL_SECONDS = 30 * 24 * 3600; // 30 天免重复登录
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.mov',
@@ -51,11 +59,12 @@ const MIME_TYPES = {
 
 const MAX_BODY_BYTES = 28 * 1024 * 1024;
 
-function sendJson(res, statusCode, payload) {
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
+    ...extraHeaders,
   });
   res.end(body);
 }
@@ -83,6 +92,98 @@ function readJsonBody(req) {
     });
     req.on('error', reject);
   });
+}
+
+function parseCookies(cookieHeader) {
+  const out = {};
+  if (!cookieHeader || typeof cookieHeader !== 'string') {
+    return out;
+  }
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    out[k] = decodeURIComponent(v);
+  }
+  return out;
+}
+
+function hashPasswordScrypt(password, saltHex = null) {
+  const salt = saltHex || crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(String(password), salt, 64).toString('hex');
+  return { salt, hash: derived };
+}
+
+function verifyPasswordScrypt(password, salt, expectedHashHex) {
+  if (!salt || !expectedHashHex) return false;
+  const derived = crypto.scryptSync(String(password), salt, 64);
+  const expected = Buffer.from(expectedHashHex, 'hex');
+  return derived.length === expected.length && crypto.timingSafeEqual(derived, expected);
+}
+
+function safeStrEqual(a, b) {
+  const ba = Buffer.from(String(a || ''), 'utf8');
+  const bb = Buffer.from(String(b || ''), 'utf8');
+  return ba.length === bb.length && crypto.timingSafeEqual(ba, bb);
+}
+
+function loadOrCreateAuthStore(authPath) {
+  if (authPath && fs.existsSync(authPath)) {
+    try {
+      const parsed = readJson(authPath);
+      if (parsed && typeof parsed === 'object') {
+        if (!parsed.session_secret) {
+          parsed.session_secret = crypto.randomBytes(32).toString('hex');
+          saveJsonAtomic(authPath, parsed);
+        }
+        return parsed;
+      }
+    } catch (_) {
+      // Recreate below
+    }
+  }
+  const initial = {
+    username: null,
+    salt: null,
+    password_hash: null,
+    session_secret: crypto.randomBytes(32).toString('hex'),
+    created_at: new Date().toISOString(),
+  };
+  if (authPath) {
+    saveJsonAtomic(authPath, initial);
+  }
+  return initial;
+}
+
+function signSessionToken(username, secret) {
+  const payload = Buffer.from(
+    JSON.stringify({
+      u: username,
+      exp: Date.now() + SESSION_TTL_SECONDS * 1000,
+    }),
+    'utf8'
+  ).toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+function verifySessionToken(token, secret) {
+  if (!token || !secret || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  const [payload, sig] = parts;
+  const expected = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  if (!safeStrEqual(sig, expected)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
+    if (!parsed || !parsed.u || !Number.isFinite(parsed.exp) || Date.now() > parsed.exp) {
+      return null;
+    }
+    return parsed.u;
+  } catch (_) {
+    return null;
+  }
 }
 
 function getLocalLanIPv4Addresses() {
@@ -157,28 +258,73 @@ function createStudioServer(options = {}) {
     options.sandboxAnalyticsDir || path.join(ROOT_DIR, 'data', 'sandbox', 'analytics');
   const mediaDir = options.mediaDir || path.join(ROOT_DIR, 'data', 'media');
   const settingsPath = options.settingsPath || path.join(ROOT_DIR, 'config', 'settings.json');
-  const examplesPath = options.examplesPath || path.join(ROOT_DIR, 'config', 'writing_examples.json');
+  const configDir = options.configDir || path.join(ROOT_DIR, 'config');
+  const examplesPath = options.examplesPath || path.join(configDir, 'writing_examples.json');
   const previewPath = options.previewPath || path.join(ROOT_DIR, 'logs', 'dry_run_preview.md');
+  const authPath = options.authPath || DEFAULT_AUTH_PATH;
   const publicDir = options.publicDir || PUBLIC_DIR;
 
   const lanEnabled = options.lan === true;
-  const accessToken = lanEnabled
-    ? String(options.accessToken || process.env.STUDIO_LAN_TOKEN || crypto.randomBytes(8).toString('hex')).trim()
-    : null;
+  const authRequired = lanEnabled || options.requireAuth === true;
+  const legacyAccessToken = options.accessToken ? String(options.accessToken).trim() : null;
 
-  function isAuthorized(req, urlObj) {
-    if (!accessToken) {
-      return true;
+  function getAuthStore() {
+    return loadOrCreateAuthStore(authPath);
+  }
+
+  function getEnvAccount() {
+    const u = String(options.username || process.env.STUDIO_USERNAME || '').trim();
+    const p = String(options.password || process.env.STUDIO_PASSWORD || '').trim();
+    return u && p ? { username: u, password: p } : null;
+  }
+
+  function hasConfiguredAccount() {
+    if (getEnvAccount()) return true;
+    const store = getAuthStore();
+    return Boolean(store.username && store.salt && store.password_hash);
+  }
+
+  function verifyAccountCredentials(username, password) {
+    const envAcc = getEnvAccount();
+    if (envAcc) {
+      return safeStrEqual(username, envAcc.username) && safeStrEqual(password, envAcc.password);
     }
-    const headerToken = String(req.headers['x-studio-token'] || '').trim();
-    const queryToken = String(urlObj.searchParams.get('token') || '').trim();
-    const provided = headerToken || queryToken;
-    if (!provided) {
+    const store = getAuthStore();
+    if (!store.username || !store.salt || !store.password_hash) {
       return false;
     }
-    const a = Buffer.from(provided);
-    const b = Buffer.from(accessToken);
-    return a.length === b.length && crypto.timingSafeEqual(a, b);
+    return (
+      safeStrEqual(username, store.username) &&
+      verifyPasswordScrypt(password, store.salt, store.password_hash)
+    );
+  }
+
+  function getAuthenticatedUser(req, urlObj) {
+    if (!authRequired) {
+      return { ok: true, username: 'local' };
+    }
+    // 兼容可选显式 Header Token（供自动化测试或脚本）
+    if (legacyAccessToken) {
+      const provided =
+        String(req.headers['x-studio-token'] || '').trim() ||
+        String(urlObj.searchParams.get('token') || '').trim();
+      if (provided && safeStrEqual(provided, legacyAccessToken)) {
+        return { ok: true, username: 'token-user' };
+      }
+    }
+    const cookies = parseCookies(req.headers.cookie || '');
+    const store = getAuthStore();
+    const user = verifySessionToken(cookies[SESSION_COOKIE_NAME], store.session_secret);
+    if (user) {
+      return { ok: true, username: user };
+    }
+    return { ok: false, username: null };
+  }
+
+  function buildSessionCookieHeader(username) {
+    const store = getAuthStore();
+    const token = signSessionToken(username, store.session_secret);
+    return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
   }
 
   const server = http.createServer(async (req, res) => {
@@ -186,7 +332,6 @@ function createStudioServer(options = {}) {
       const urlObj = new URL(req.url, 'http://127.0.0.1');
       const pathname = urlObj.pathname;
 
-      // 静态前端资源（HTML/CSS/JS/PWA manifest/SVG icon）无需鉴权，以便手机先打开壳页面再输入或读取口令
       if (
         req.method === 'GET' &&
         (pathname === '/' ||
@@ -201,13 +346,96 @@ function createStudioServer(options = {}) {
         }
       }
 
-      // 所有 /api/* 接口在 --lan 模式下强制校验局域网访问口令
-      if (pathname.startsWith('/api/') && !isAuthorized(req, urlObj)) {
-        sendJson(res, 401, { ok: false, error: '未授权访问：缺少或错误的局域网访问口令' });
+      // 账号登录/初始化/退出接口（无需预先登录）
+      if (req.method === 'GET' && pathname === '/api/auth/status') {
+        const auth = getAuthenticatedUser(req, urlObj);
+        sendJson(res, 200, {
+          ok: true,
+          authRequired,
+          needsSetup: authRequired && !hasConfiguredAccount(),
+          authenticated: auth.ok,
+          username: auth.username,
+        });
         return;
       }
 
-      // 安全提供 data/media/ 缩略图访问（严格防路径穿越）
+      if (req.method === 'POST' && pathname === '/api/auth/setup') {
+        if (hasConfiguredAccount()) {
+          sendJson(res, 400, { ok: false, error: '账号已初始化，请直接登录' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const username = String(body.username || '').trim();
+        const password = String(body.password || '');
+        if (!username || username.length < 2) {
+          sendJson(res, 400, { ok: false, error: '账号名至少需要 2 个字符' });
+          return;
+        }
+        if (password.length < 4) {
+          sendJson(res, 400, { ok: false, error: '密码至少需要 4 位' });
+          return;
+        }
+        const store = getAuthStore();
+        const { salt, hash } = hashPasswordScrypt(password);
+        saveJsonAtomic(authPath, {
+          ...store,
+          username,
+          salt,
+          password_hash: hash,
+          updated_at: new Date().toISOString(),
+        });
+        sendJson(
+          res,
+          200,
+          { ok: true, username, message: '账号设置成功，已自动登录（30天有效）' },
+          { 'Set-Cookie': buildSessionCookieHeader(username) }
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/login') {
+        if (!hasConfiguredAccount()) {
+          sendJson(res, 400, { ok: false, error: '尚未设置账号，请先完成首次初始化' });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const username = String(body.username || '').trim();
+        const password = String(body.password || '');
+        if (!verifyAccountCredentials(username, password)) {
+          sendJson(res, 401, { ok: false, error: '账号或密码错误' });
+          return;
+        }
+        sendJson(
+          res,
+          200,
+          { ok: true, username },
+          { 'Set-Cookie': buildSessionCookieHeader(username) }
+        );
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/auth/logout') {
+        sendJson(
+          res,
+          200,
+          { ok: true },
+          { 'Set-Cookie': `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0` }
+        );
+        return;
+      }
+
+      // 其余 /api/* 接口在局域网/鉴权模式下统一校验登录态
+      const auth = getAuthenticatedUser(req, urlObj);
+      if (pathname.startsWith('/api/') && !auth.ok) {
+        sendJson(res, 401, {
+          ok: false,
+          needsSetup: !hasConfiguredAccount(),
+          error: '请先登录你的工作台账号',
+        });
+        return;
+      }
+
+      // 安全提供 data/media/ 缩略图访问
       const mediaGetMatch = pathname.match(/^\/api\/media\/([^/]+)$/);
       if (req.method === 'GET' && mediaGetMatch) {
         const rawName = decodeURIComponent(mediaGetMatch[1]);
@@ -223,18 +451,22 @@ function createStudioServer(options = {}) {
       }
 
       if (req.method === 'GET' && pathname === '/api/state') {
+        loadDotEnv(path.join(ROOT_DIR, '.env'));
         const settings = loadSettings(settingsPath);
         const ideas = fs.existsSync(ideasPath) ? loadIdeas(ideasPath) : [];
         const drafts = listDrafts(draftsDir);
         const port = server.address() && server.address().port ? server.address().port : 3847;
         const lanUrls = lanEnabled
-          ? getLocalLanIPv4Addresses().map((ip) => `http://${ip}:${port}/?token=${encodeURIComponent(accessToken)}`)
+          ? getLocalLanIPv4Addresses().map((ip) => `http://${ip}:${port}`)
           : [];
 
         sendJson(res, 200, {
           ok: true,
           provider: (settings.llm && settings.llm.provider) || 'codex',
+          geminiConfigured: Boolean((process.env.GEMINI_API_KEY || '').trim()),
           auto_publish: false,
+          authRequired,
+          username: auth.username,
           lan: { enabled: lanEnabled, urls: lanUrls },
           ideas,
           drafts,
@@ -294,9 +526,12 @@ function createStudioServer(options = {}) {
           draftsDir,
           analyticsDir,
           settingsPath,
+          configDir,
           previewPath,
           mockLlm: body.mockLlm === true || options.mockLlm === true,
+          mockGemini: options.mockGemini === true,
           codexExec: options.codexExec,
+          geminiFetchFn: options.geminiFetchFn,
           disableNotifyNetwork: options.disableNotifyNetwork,
         });
         sendJson(res, 200, { ok: result.status === 'prepared' || result.status === 'skipped', ...result });
@@ -339,7 +574,7 @@ function createStudioServer(options = {}) {
       }
 
       const draftMatch = pathname.match(
-        /^\/api\/drafts\/([^/]+)\/(select|edit|approve|reject|learn-style|publish)$/
+        /^\/api\/drafts\/([^/]+)\/(select|edit|approve|reject|learn-style|publish|gemini-review)$/
       );
       if (req.method === 'POST' && draftMatch) {
         const draftId = decodeURIComponent(draftMatch[1]);
@@ -378,6 +613,24 @@ function createStudioServer(options = {}) {
           sendJson(res, 200, { ok: true, ...resLearn });
           return;
         }
+        if (action === 'gemini-review') {
+          loadDotEnv(path.join(ROOT_DIR, '.env'));
+          const draft = loadDraft(draftsDir, draftId);
+          const ideas = fs.existsSync(ideasPath) ? loadIdeas(ideasPath) : [];
+          const matchedIdea = ideas.find((i) => i.id === draft.idea_id) || null;
+          const rev = await reviewDraftWithGemini(draft, matchedIdea, {
+            configDir,
+            mock: body.mock === true || options.mockGemini === true,
+            fetchFn: options.geminiFetchFn,
+          });
+          if (!rev.ok) {
+            sendJson(res, 400, rev);
+            return;
+          }
+          const updated = attachGeminiReview(draftsDir, draftId, rev);
+          sendJson(res, 200, { ok: true, review: rev, draft: updated });
+          return;
+        }
         if (action === 'publish') {
           loadDotEnv(path.join(ROOT_DIR, '.env'));
           const pubRes = await publishApprovedDraft({
@@ -403,7 +656,6 @@ function createStudioServer(options = {}) {
     }
   });
 
-  server.studioAccessToken = accessToken;
   return server;
 }
 
@@ -442,25 +694,23 @@ function startStudioCli() {
   });
 
   server.listen(port, host, () => {
-    const localUrl = lan
-      ? `http://127.0.0.1:${port}/?token=${encodeURIComponent(server.studioAccessToken)}`
-      : `http://127.0.0.1:${port}`;
-
-    console.log(`[Studio] X-Auto-Echo 随手记 & 选稿工作台已启动（${lan ? '电脑 + 手机局域网模式' : '仅本机 127.0.0.1'}）`);
+    const localUrl = `http://127.0.0.1:${port}`;
+    console.log(
+      `[Studio] X-Auto-Echo 随手记 & 选稿工作台已启动（${lan ? '账号密码登录 · 电脑+手机局域网模式' : '仅本机 127.0.0.1'}）`
+    );
     console.log(`  电脑访问：${localUrl}`);
 
     if (lan) {
       const ips = getLocalLanIPv4Addresses();
-      console.log(`  局域网访问口令：${server.studioAccessToken}`);
       if (ips.length > 0) {
-        console.log('  手机同一 Wi-Fi 打开（已带口令，可添加到主屏幕当 App 用）：');
+        console.log('  手机同一 Wi-Fi 打开（用你设置的账号密码登录一次，30天免重登）：');
         for (const ip of ips) {
-          console.log(`    http://${ip}:${port}/?token=${encodeURIComponent(server.studioAccessToken)}`);
+          console.log(`    http://${ip}:${port}`);
         }
       } else {
         console.log('  未检测到非回环局域网 IPv4 地址，请确认 Wi-Fi 已连接。');
       }
-      console.log('  提示：首次在 Windows 开启局域网访问时，如弹窗请允许“专用网络”防火墙放行 Node.js。');
+      console.log('  提示：首次打开如未配置账号，直接在网页里花 5 秒设置账号密码即可（或填进 .env）。');
     }
 
     console.log('[Studio] 按 Ctrl+C 停止服务。');

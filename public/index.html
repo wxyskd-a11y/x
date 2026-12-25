@@ -30,28 +30,37 @@
       </nav>
 
       <div class="topbar-actions">
-        <button class="icon-btn" id="btnLanInfo" title="手机访问地址" hidden>📱 手机连接</button>
-        <button class="icon-btn" id="btnRefreshAll" title="刷新数据">↻ 刷新</button>
+        <button class="icon-btn" id="btnLanInfo" title="手机访问地址" hidden>📱 手机地址</button>
+        <button class="icon-btn" id="btnLogout" title="退出登录" hidden>退出</button>
+        <button class="icon-btn" id="btnRefreshAll" title="刷新数据">↻</button>
       </div>
     </header>
 
-    <!-- 局域网访问口令验证弹层（仅 --lan 模式且未带 token 时展示） -->
+    <!-- 账号密码登录 / 首次初始化弹层（支持手机密码自动填充 + 30天免重登 Cookie） -->
     <div class="modal-backdrop" id="authModal" hidden>
-      <div class="modal-card">
-        <h3>🔒 局域网访问口令</h3>
-        <p class="muted">当前工作台运行在局域网模式，请输入电脑终端显示的访问口令以保护你的素材与草稿。</p>
-        <input type="password" id="authTokenInput" placeholder="输入访问口令" autocomplete="off" />
-        <div class="row end">
-          <button class="btn primary" id="btnAuthSubmit">验证进入</button>
+      <form class="modal-card" id="authForm">
+        <h3 id="authTitle">🔒 登录工作台账号</h3>
+        <p class="muted" id="authDesc">输入你的账号密码，登录一次后 30 天内手机和电脑都无需重登。</p>
+        <div class="field-group">
+          <div class="field-label">账号</div>
+          <input type="text" id="authUsername" name="username" autocomplete="username" placeholder="例如：echo" required />
         </div>
-      </div>
+        <div class="field-group">
+          <div class="field-label">密码</div>
+          <input type="password" id="authPassword" name="password" autocomplete="current-password" placeholder="至少 4 位密码" required />
+        </div>
+        <div id="authError" class="auth-error" hidden></div>
+        <div class="row end">
+          <button type="submit" class="btn primary" id="btnAuthSubmit">登录</button>
+        </div>
+      </form>
     </div>
 
     <!-- 手机访问地址弹层 -->
     <div class="modal-backdrop" id="lanModal" hidden>
       <div class="modal-card">
-        <h3>📱 同一 Wi-Fi 手机访问</h3>
-        <p class="muted">请确保手机和电脑连在同一个 Wi-Fi，用手机浏览器打开下面带口令的链接即可直连（可点浏览器“添加到主屏幕”当 App 用）：</p>
+        <h3>📱 手机同一 Wi-Fi 访问</h3>
+        <p class="muted">手机和电脑连同一 Wi-Fi 后，直接打开下面任一地址，输入你设置的账号密码登录一次即可记住 30 天（推荐点“添加到主屏幕”当 App 用）：</p>
         <div id="lanLinksBox" class="lan-links"></div>
         <div class="row end">
           <button class="btn sec" id="btnLanClose">关闭</button>
