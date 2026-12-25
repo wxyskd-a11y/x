@@ -17,6 +17,11 @@ data/analytics/
 data/inbox/
 data/x_tokens.json
 data/studio_auth.json
+data/app_profile/
+
+# Compiled local desktop binary & generated icon (rebuild via npm run build:app)
+X-Auto-Echo.exe
+desktop/app.ico
 
 # Backups, locks, journals & atomic temp files
 *.tmp

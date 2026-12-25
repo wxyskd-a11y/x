@@ -93,6 +93,9 @@ node src/run.js --dry-run --provider openai-compatible
 # 每周基于真实运营数据调用 Codex 深度归因并提炼待审经验（只读沙盒，不自动生效）
 node src/analytics.js report --with-codex
 
+# 编译生成 Windows 原生桌面软件 X-Auto-Echo.exe（零黑框 + 独立窗口 + 系统托盘 + 手机局域网）
+npm run build:app
+
 # 双击或命令行启动桌面 + 手机双端自适应前端（支持 PWA 添加到手机主屏幕）
 npm run studio       # 仅本机 127.0.0.1:3847
 npm run studio:lan   # 同一 Wi-Fi 手机局域网安全访问（自动生成访问口令）

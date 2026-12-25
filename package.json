@@ -14,6 +14,7 @@
     "test:m1": "node tests/verify_m1.js",
     "studio": "node src/studio.js --open",
     "studio:lan": "node src/studio.js --lan --open",
+    "build:app": "powershell -ExecutionPolicy Bypass -File desktop\\build_app.ps1",
     "prepare": "node src/run.js --prepare",
     "codex:check": "node src/codex.js check",
     "x:check": "node src/run.js --check-x",
