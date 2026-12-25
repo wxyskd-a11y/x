@@ -6,12 +6,26 @@
 # Dependencies
 node_modules/
 
-# Runtime logs & previews
+# Runtime logs, previews & generated reports
 logs/
+reports/
 
-# Atomic write temp files
+# Runtime & local operational data (keep seed data/ideas.json and tests/fixtures/)
+data/drafts/
+data/sandbox/
+data/analytics/
+data/inbox/
+
+# Backups, locks, journals & atomic temp files
 *.tmp
+*.lock
+*.bak
+*.wal
+*.journal
 data/*.tmp
+data/*.bak*
+data/*.backup*
+data/*.lock
 
 # OS & editor junk
 .DS_Store

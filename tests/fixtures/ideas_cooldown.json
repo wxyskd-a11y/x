@@ -1,0 +1,56 @@
+[
+  {
+    "id": "fix_48h",
+    "status": "posted",
+    "priority": 1,
+    "starred": false,
+    "category": "踩坑避雷",
+    "style": "吐槽",
+    "idea": "旧观点保留48小时冷却配置，验证50小时偏移能捞起而47小时跳过。",
+    "facts": ["单条冷却配置为48小时", "兼容旧库字段语义"],
+    "sources": [],
+    "new_evidence": [],
+    "allow_recycle": true,
+    "max_recycles": 5,
+    "cooldown_hours": 48,
+    "post_count": 1,
+    "last_posted_at": "2026-12-20T00:00:00.000Z",
+    "history": [
+      {
+        "round": 1,
+        "mode": "new",
+        "angle": "吐槽",
+        "posted_at": "2026-12-20T00:00:00.000Z",
+        "tweet_id": "9000000000000000101",
+        "text": "首版测试文案：旧观点保留48小时冷却，测试兼容性。"
+      }
+    ]
+  },
+  {
+    "id": "fix_168h",
+    "status": "posted",
+    "priority": 2,
+    "starred": true,
+    "category": "开发实录",
+    "style": "技术",
+    "idea": "新默认观点使用168小时冷却，验证50小时偏移跳过而170小时偏移按标星优先捞起。",
+    "facts": ["新观点默认冷却168小时", "标星观点在冷却满后优先捞起"],
+    "sources": [],
+    "new_evidence": [],
+    "allow_recycle": true,
+    "max_recycles": 3,
+    "cooldown_hours": 168,
+    "post_count": 1,
+    "last_posted_at": "2026-12-20T00:00:00.000Z",
+    "history": [
+      {
+        "round": 1,
+        "mode": "new",
+        "angle": "技术",
+        "posted_at": "2026-12-20T00:00:00.000Z",
+        "tweet_id": "9000000000000000102",
+        "text": "首版测试文案：新默认观点168小时冷却，避免一周内反复复读。"
+      }
+    ]
+  }
+]

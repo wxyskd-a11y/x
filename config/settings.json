@@ -1,10 +1,28 @@
 {
   "dry_run": true,
-  "max_weighted_chars": 280,
-  "default_cooldown_hours": 48,
-  "default_max_recycles": 5,
+  "require_manual_approval": true,
+  "emergency_stop": false,
   "allow_urls": false,
+  "max_weighted_chars": 280,
   "similarity_threshold": 0.72,
+  "default_cooldown_hours": 168,
+  "min_cooldown_hours": 48,
+  "default_max_recycles": 3,
   "active_cron": "0 9,12,15,18,21 * * *",
-  "timezone": "Asia/Shanghai"
+  "timezone": "Asia/Shanghai",
+  "daily_post_limit": 5,
+  "min_interval_minutes": 150,
+  "jitter_minutes": 0,
+  "max_llm_calls_per_run": 2,
+  "daily_api_budget_usd": 0.15,
+  "monthly_api_budget_usd": 3,
+  "analytics": {
+    "primary_window_hours": 48,
+    "tolerance_hours": 2,
+    "baseline_posts": 30,
+    "min_baseline_posts": 10,
+    "breakout_multiple": 3,
+    "min_group_posts": 5,
+    "lookback_days": 28
+  }
 }

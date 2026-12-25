@@ -1,0 +1,50 @@
+[
+  {
+    "phrase": "今天给大家分享一个",
+    "severity": "warn",
+    "reason": "营销号开场白，陌生人流冷启动留存低",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "彻底颠覆了我的认知",
+    "severity": "warn",
+    "reason": "夸张套话，AI 味过重",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "欢迎评论区交流",
+    "severity": "warn",
+    "reason": "泛化结尾话术，不如顺口抛具体场景或自然收尾",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "大家好",
+    "severity": "warn",
+    "reason": "寒暄开头，削弱第一句信息密度",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "干货满满",
+    "severity": "warn",
+    "reason": "空洞自夸词，直接给具体做法更有说服力",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "震撼发布",
+    "severity": "warn",
+    "reason": "公关腔过重，偏离个人开发者口吻",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "强烈建议收藏",
+    "severity": "warn",
+    "reason": "讨要互动的套话",
+    "allow_intentional_meme": true
+  },
+  {
+    "phrase": "赋能",
+    "severity": "warn",
+    "reason": "黑话套词，不符合日常口语",
+    "allow_intentional_meme": true
+  }
+]
