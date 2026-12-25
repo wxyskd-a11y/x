@@ -31,6 +31,11 @@ const { prepareFormalDraft } = require('./run');
 const { buildAnalyticsReportData } = require('./analytics');
 const { loadInsights, approveInsight, revokeInsight } = require('./insights');
 const { reviewDraftWithGemini } = require('./gemini_reviewer');
+const {
+  loadViralStudies,
+  analyzeViralPost,
+  analyzeOwnHighTrafficPosts,
+} = require('./viral_analyzer');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
@@ -535,6 +540,62 @@ function createStudioServer(options = {}) {
           disableNotifyNetwork: options.disableNotifyNetwork,
         });
         sendJson(res, 200, { ok: result.status === 'prepared' || result.status === 'skipped', ...result });
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/viral/studies') {
+        const studiesPath = path.join(analyticsDir, 'viral_studies.json');
+        sendJson(res, 200, { ok: true, studies: loadViralStudies(studiesPath) });
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/viral/analyze') {
+        loadDotEnv(path.join(ROOT_DIR, '.env'));
+        const body = await readJsonBody(req);
+        const studiesPath = path.join(analyticsDir, 'viral_studies.json');
+        const insightsPath = path.join(analyticsDir, 'insights.json');
+        const resViral = await analyzeViralPost(
+          {
+            url: body.url,
+            text: body.text,
+            category: body.category || '全局',
+            impressions: body.impressions,
+            likes: body.likes,
+            bookmarks: body.bookmarks,
+            reposts: body.reposts,
+            note: body.note || '',
+          },
+          {
+            configDir,
+            studiesPath,
+            insightsPath,
+            autoApprove: body.autoApprove !== false,
+            mock: body.mock === true || options.mockViral === true,
+            fetchFn: options.viralFetchFn,
+            tokenPath: options.tokenPath,
+            circuitPath: options.circuitPath,
+          }
+        );
+        sendJson(res, 200, resViral);
+        return;
+      }
+
+      if (req.method === 'POST' && pathname === '/api/viral/mine-own') {
+        loadDotEnv(path.join(ROOT_DIR, '.env'));
+        const body = await readJsonBody(req);
+        const resMine = await analyzeOwnHighTrafficPosts({
+          analyticsDir,
+          sandboxAnalyticsDir,
+          studiesPath: path.join(analyticsDir, 'viral_studies.json'),
+          insightsPath: path.join(analyticsDir, 'insights.json'),
+          limit: Number(body.limit) || 3,
+          autoApprove: body.autoApprove !== false,
+          mock: body.mock === true || options.mockViral === true,
+          fetchFn: options.viralFetchFn,
+          configDir,
+          settings: loadSettings(settingsPath),
+        });
+        sendJson(res, 200, resMine);
         return;
       }
 

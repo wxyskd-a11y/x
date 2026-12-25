@@ -33,6 +33,8 @@ config/
 src/
   run.js  selector.js  rewriter.js  guardrails.js  publisher.js  store.js
   codex.js                        # 官方 Codex CLI 只读沙盒封装、超时/并发/额度熔断与登录检查
+  gemini_reviewer.js              # Gemini 交叉审核 GPT/Codex 三版候选稿
+  viral_analyzer.js               # 高流量爆款拆解（支持直接填 X 链接）与自动经验吸收
   x_api.js                        # M1 X API v2 发帖、OAuth 2.0 刷新、403/429 与预算熔断、可选指标采样
   notify.js                       # 候选稿推送提醒（本地摘要 + 可选 Discord / Webhook）
   studio.js                       # 本地 127.0.0.1 随手记（支持拖拽配图）& 三版可视化选稿工作台

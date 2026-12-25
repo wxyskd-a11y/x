@@ -113,8 +113,11 @@
     document.querySelectorAll('.nav-btn, .mnav-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.getAttribute('data-tab') === tabName);
     });
-    if (tabName === 'analytics' && !appState.analytics) {
-      loadAnalytics();
+    if (tabName === 'analytics') {
+      loadViralStudies();
+      if (!appState.analytics) {
+        loadAnalytics();
+      }
     }
   }
 
@@ -518,6 +521,118 @@
     }
   });
 
+  // 高流量爆款拆解与自动经验吸收
+  function renderViralStudyCard(study, insight = null) {
+    const a = study.analysis || {};
+    const statusText = insight
+      ? (insight.status === 'approved' ? '✅ 已自动生效（下轮写稿直接引用）' : '📝 已存为待审候选')
+      : '';
+    const metricsTags = [
+      study.metrics && study.metrics.impressions !== null ? `曝光 ${study.metrics.impressions}` : '',
+      study.metrics && study.metrics.bookmarks !== null ? `收藏 ${study.metrics.bookmarks}` : '',
+    ].filter(Boolean).join(' · ');
+
+    return `<div class="viral-result-card">
+      <div class="draft-head" style="margin-bottom:8px;">
+        <strong>🔥 拆解完成（${esc(study.category)} · ${esc(study.engine)}）${metricsTags ? ` · ${esc(metricsTags)}` : ''}</strong>
+        ${statusText ? `<span class="status-pill approved">${esc(statusText)}</span>` : ''}
+      </div>
+      <div><strong>开头钩子：</strong>${esc(a.hook_pattern)}</div>
+      <div style="margin-top:4px;"><strong>结构公式：</strong>${esc(a.structure_formula)}</div>
+      <div style="margin-top:4px;"><strong>传播诱因：</strong>${esc(a.share_trigger)}</div>
+      <div style="margin-top:6px;color:#7cf2c8;"><strong>💡 已吸取写作经验：</strong>${esc(a.transferable_rule)}</div>
+      ${a.adapted_angle_for_echo ? `<div style="margin-top:4px;" class="muted"><strong>ECHO 灵感示范：</strong>${esc(a.adapted_angle_for_echo)}</div>` : ''}
+      ${a.caveat ? `<div style="margin-top:4px;color:#ffd400;font-size:12px;">⚠ 避坑提醒：${esc(a.caveat)}</div>` : ''}
+    </div>`;
+  }
+
+  async function loadViralStudies() {
+    const box = document.getElementById('viralStudiesBox');
+    try {
+      const res = await api('GET', '/api/viral/studies');
+      const list = res.studies || [];
+      if (!list.length) {
+        box.innerHTML = '<div class="muted">还没有拆解过爆款帖。上面贴一条 X 链接或高流量正文试试！</div>';
+        return;
+      }
+      box.innerHTML = list
+        .slice(0, 8)
+        .map((s) => {
+          const a = s.analysis || {};
+          return `<div class="viral-study-item">
+            <div class="idea-meta">
+              <strong>${esc(s.id)}</strong> · ${esc(s.category)} · ${esc(s.engine)}
+              ${s.source_url ? ` · <a href="${esc(s.source_url)}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);">原帖链接</a>` : ''}
+            </div>
+            <div style="color:#e7e9ea;margin-bottom:3px;"><strong>经验：</strong>${esc(a.transferable_rule || '')}</div>
+            <div class="muted">钩子：${esc(a.hook_pattern || '')} ｜ 结构：${esc(a.structure_formula || '')}</div>
+          </div>`;
+        })
+        .join('');
+    } catch (err) {
+      box.innerHTML = `<div class="muted">加载拆解库失败：${esc(err.message)}</div>`;
+    }
+  }
+
+  document.getElementById('btnViralAnalyze').addEventListener('click', async function () {
+    const url = document.getElementById('viralUrlInput').value.trim();
+    const text = document.getElementById('viralTextInput').value.trim();
+    if (!url && !text) {
+      toast('请至少填一个 X 帖子链接，或粘贴高流量正文');
+      return;
+    }
+    const btn = this;
+    btn.disabled = true;
+    try {
+      toast(url && !text ? '正在拉取 X 链接并调用 Gemini 拆解爆款...' : '正在拆解高流量帖子并提炼经验...', 20000);
+      const res = await api('POST', '/api/viral/analyze', {
+        url,
+        text,
+        category: document.getElementById('viralCategory').value,
+        impressions: document.getElementById('viralImpressions').value,
+        bookmarks: document.getElementById('viralBookmarks').value,
+        autoApprove: document.getElementById('viralAutoApprove').checked,
+      });
+      document.getElementById('viralLatestResult').innerHTML = renderViralStudyCard(res.study, res.insight);
+      document.getElementById('viralUrlInput').value = '';
+      document.getElementById('viralTextInput').value = '';
+      toast(res.autoApproved ? '爆款拆解完成，经验已自动生效！' : '爆款拆解完成，已存为待审经验');
+      await loadViralStudies();
+      await loadAnalytics();
+    } catch (err) {
+      toast(`拆解失败：${err.message}`, 5500);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
+  document.getElementById('btnViralMineOwn').addEventListener('click', async function () {
+    const btn = this;
+    btn.disabled = true;
+    try {
+      toast('正在扫描高流量帖子并自动提炼经验...', 20000);
+      const res = await api('POST', '/api/viral/mine-own', {
+        limit: 3,
+        autoApprove: document.getElementById('viralAutoApprove').checked,
+      });
+      if (res.analyzedCount === 0) {
+        toast(res.message || '当前暂无新的高流量帖子可拆解');
+      } else {
+        const latest = res.results[0];
+        if (latest) {
+          document.getElementById('viralLatestResult').innerHTML = renderViralStudyCard(latest.study, latest.insight);
+        }
+        toast(`已拆解 ${res.analyzedCount} 条高流量帖并写入经验库！`);
+        await loadViralStudies();
+        await loadAnalytics();
+      }
+    } catch (err) {
+      toast(`扫描失败：${err.message}`, 5000);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+
   // 复盘看板与经验审批
   async function loadAnalytics() {
     const box = document.getElementById('analyticsContainer');
@@ -676,7 +791,10 @@
 
   document.getElementById('btnRefreshAll').addEventListener('click', async () => {
     await loadState();
-    if (appState.activeTab === 'analytics') await loadAnalytics();
+    if (appState.activeTab === 'analytics') {
+      await loadViralStudies();
+      await loadAnalytics();
+    }
     toast('已刷新');
   });
 

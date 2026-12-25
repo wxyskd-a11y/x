@@ -19,6 +19,9 @@ const { isXCircuitOpen, resetXCircuit, saveXTokens } = require('../src/x_api');
 const { syncMetricsFromX } = require('../src/analytics');
 const { createStudioServer } = require('../src/studio');
 const { reviewDraftWithGemini } = require('../src/gemini_reviewer');
+const { parseTweetUrl } = require('../src/viral_analyzer');
+const { getActiveInsights } = require('../src/insights');
+const { rewriteIdea } = require('../src/rewriter');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -661,6 +664,125 @@ test('Studio 账号登录与 Gemini 交叉审稿：setup/login/cookie/logout + G
     const skipped = await reviewDraftWithGemini(prep.body.draft, null, { apiKey: '' });
     assert.strictEqual(skipped.ok, false);
     assert.strictEqual(skipped.skipped, true);
+  } finally {
+    if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevGemKey;
+    await new Promise((resolve) => server.close(resolve));
+    cleanupTempDir(dir);
+  }
+});
+
+// 6. 高流量爆款拆解（支持直接填 X 链接）+ 自动吸取经验并注入下轮写稿
+test('爆款分析：填 X 帖子链接自动拉取 -> Gemini 拆解 -> 自动吸取经验并生效于下轮写作', async () => {
+  const dir = createTempDir();
+  const ideasPath = path.join(dir, 'ideas.json');
+  const analyticsDir = path.join(dir, 'analytics');
+  saveIdeasAtomic(ideasPath, []);
+
+  // 校验 URL 解析
+  assert.strictEqual(
+    parseTweetUrl('https://x.com/indiedev/status/1900000000000000123?s=20').tweetId,
+    '1900000000000000123'
+  );
+  assert.strictEqual(parseTweetUrl('https://example.com/not-x'), null);
+
+  let oembedCalled = false;
+  let geminiViralCalled = false;
+  const mockViralFetch = async (url) => {
+    if (String(url).startsWith('https://publish.twitter.com/oembed')) {
+      oembedCalled = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          author_name: 'Indie Dev',
+          html: '<blockquote class="twitter-tweet"><p lang="zh">本来想写个工具省时间，结果折腾了三天配置，最后发现手写只要十分钟🙃</p></blockquote>',
+        }),
+      };
+    }
+    if (String(url).includes('generativelanguage.googleapis.com')) {
+      geminiViralCalled = true;
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            {
+              content: {
+                parts: [
+                  {
+                    text: JSON.stringify({
+                      hook_pattern: '先抛省时间预期再立刻翻车反差',
+                      structure_formula: '合理动机 -> 荒诞耗时 -> 一句反转自嘲收尾',
+                      share_trigger: '戳中所有折腾工具的开发者共鸣，引发转发和评论接梗',
+                      transferable_rule: '写折腾吐槽时用“本来想省事 -> 结果反而更累”强反差一句直出，结尾留冷幽默不升华。',
+                      metric: 'reposts_per_1000',
+                      recommended_scope: '日常吐槽',
+                      caveat: '仅适用于真实踩坑自嘲，不可虚构耗时。',
+                      adapted_angle_for_echo: '（示例）套用到做桌宠监督学习结果好几天没学习的真实日常。',
+                    }),
+                  },
+                ],
+              },
+            },
+          ],
+        }),
+      };
+    }
+    throw new Error(`Unexpected viral fetch URL: ${url}`);
+  };
+
+  const prevGemKey = process.env.GEMINI_API_KEY;
+  process.env.GEMINI_API_KEY = 'test-viral-gemini-key';
+
+  const server = createStudioServer({
+    ideasPath,
+    draftsDir: path.join(dir, 'drafts'),
+    analyticsDir,
+    mediaDir: path.join(dir, 'media'),
+    viralFetchFn: mockViralFetch,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // 仅传 X 链接（不填正文），自动通过 oEmbed 拉正文 + Gemini 拆解 + 自动批准吸取经验
+    const res = await httpJsonRequest(port, 'POST', '/api/viral/analyze', {
+      url: 'https://x.com/indiedev/status/1900000000000000123',
+      category: '日常吐槽',
+      impressions: 82000,
+      bookmarks: 1100,
+      autoApprove: true,
+    });
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(oembedCalled, true, '仅填链接时应自动调用官方 oEmbed 拉取正文');
+    assert.strictEqual(geminiViralCalled, true, '应调用 Gemini 拆解爆款结构');
+    assert.strictEqual(res.body.study.source_url, 'https://x.com/indiedev/status/1900000000000000123');
+    assert.strictEqual(res.body.insight.status, 'approved');
+
+    // 验证拆解列表可查
+    const listRes = await httpJsonRequest(port, 'GET', '/api/viral/studies');
+    assert.strictEqual(listRes.status, 200);
+    assert.strictEqual(listRes.body.studies.length, 1);
+
+    // 验证吸取的经验立即生效于下一轮同分类写稿提示词！
+    const activeInsights = getActiveInsights({
+      insightsPath: path.join(analyticsDir, 'insights.json'),
+      scope: '日常吐槽',
+    });
+    assert.strictEqual(activeInsights.length, 1);
+
+    const rewritten = await rewriteIdea(
+      {
+        idea: { id: 'i_next', category: '日常吐槽', style: '吐槽', idea: '本来想写个脚本自动整理笔记，结果写了半宿正则。' },
+        mode: 'new',
+        angle: '吐槽',
+        round: 1,
+      },
+      { mockLlm: true, activeInsights }
+    );
+    assert.ok(rewritten.userPrompt.includes(res.body.insight.id));
+    assert.deepStrictEqual(rewritten.appliedInsightIds, [res.body.insight.id]);
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;

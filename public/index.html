@@ -161,8 +161,68 @@
         <div id="ideasContainer" class="card idea-list"></div>
       </section>
 
-      <!-- Tab 4: 复盘与经验 -->
+      <!-- Tab 4: 爆款拆解、复盘与经验 -->
       <section class="tab-panel" id="tab-analytics">
+        <div class="card">
+          <div class="card-head">
+            <h2>🔥 分析高流量帖子并自动吸取经验</h2>
+            <span class="muted">支持直接填 X 帖子链接或粘贴正文</span>
+          </div>
+
+          <div class="field-group" style="margin-top:0;">
+            <div class="field-label">X / Twitter 帖子链接（选填，填了可自动拉取正文）</div>
+            <input type="url" id="viralUrlInput" placeholder="https://x.com/用户名/status/1234567890..." />
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">帖子正文（填链接时可留空自动拉取；私密帖或需补细节可直接粘贴）</div>
+            <textarea id="viralTextInput" rows="3" placeholder="或者直接把刷到的高流量爆款正文贴在这里..."></textarea>
+          </div>
+
+          <div class="viral-meta-grid">
+            <div>
+              <div class="field-label">适用分类</div>
+              <select id="viralCategory" class="select-input">
+                <option value="全局">全局通用</option>
+                <option value="开发实录">开发实录</option>
+                <option value="AI 工作流">AI 工作流</option>
+                <option value="踩坑避雷">踩坑避雷</option>
+                <option value="日常吐槽">日常吐槽</option>
+                <option value="个人观点">个人观点</option>
+              </select>
+            </div>
+            <div>
+              <div class="field-label">曝光量（选填）</div>
+              <input type="number" id="viralImpressions" min="0" placeholder="例如 50000" />
+            </div>
+            <div>
+              <div class="field-label">收藏数（选填）</div>
+              <input type="number" id="viralBookmarks" min="0" placeholder="例如 800" />
+            </div>
+          </div>
+
+          <div class="row" style="margin-top:10px;">
+            <label class="toggle-inline">
+              <input type="checkbox" id="viralAutoApprove" checked />
+              <span>分析完自动吸取经验并注入后续写稿（随时可在下方撤销）</span>
+            </label>
+          </div>
+
+          <div class="cta-bar">
+            <button type="button" class="btn primary" id="btnViralAnalyze">🔥 拆解爆款并吸取经验</button>
+            <button type="button" class="btn sec" id="btnViralMineOwn">✨ 扫描我自己的高流量帖</button>
+          </div>
+
+          <div id="viralLatestResult"></div>
+        </div>
+
+        <div class="card compact">
+          <div class="card-head">
+            <h3>🧠 已拆解的爆款经验库</h3>
+          </div>
+          <div id="viralStudiesBox" class="muted">加载中...</div>
+        </div>
+
         <div id="analyticsContainer">
           <div class="card muted">加载复盘数据中...</div>
         </div>
