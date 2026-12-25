@@ -1,0 +1,2 @@
+tweet_id,idea_id,posted_at,captured_at,post_type,category,hook,format,text,impressions,likes,replies,reposts,quotes,bookmarks,profile_visits,follows,mode,anomaly_note
+"9000000000000000001",idea_001,2026-12-01T01:00:00Z,2026-12-03T01:00:00Z,original,踩坑避雷,自嘲,纯文字,"本来想省点事，结果我成项目经理了。",1200,28,6,4,1,12,16,,new,

@@ -1,113 +1,107 @@
-# X-Auto-Echo：X 增长运营基线 & 观点润色与忙时深化自动发帖引擎
+# X-Auto-Echo ｜ 个人开发者的 X 创作与复盘助手
 
-一个面向个人开发者的本地半自动 X（Twitter）内容发布与增长引擎。  
-作者只需在有空时往本地 `data/ideas.json` 扔几句大白话观点，系统会在活跃时段按固定节奏自动完成：  
-**新观点优先润色 → 忙碌断更时自动捞取 48 小时前的老帖深化重写 → 算法与费用风控校验 → 干跑预览或 X API v2 发布 → 原子写回历史存档**。
+用一句大白话记下灵感，保留自己的语气，挑一版满意的发出去。每周用真实数据回答三个问题：哪类帖子更容易火？哪些内容让人愿意收藏或关注？下周值得再试什么？
 
 ---
 
-## 1. 账号定位与主页配置（运营基线）
+## 1. 当前交付阶段（M0.1 + M0.2）
 
-- **核心定位**：分享用 GPT + Gemini 协同手搓 **Project ECHO**（Windows 离线优先 Live2D 桌面陪伴助手）的真实开发进展、多模型分工方法与踩坑避雷实录。
-- **在线试玩地址**（仅放主页与推文首楼自评，严禁塞入主帖正文）：`https://project-echo-254.pages.dev`
-- **主页推荐配置**：
-  - **Bio 参考**：`大一折腾党，用 GPT + Gemini + Claude 手搓实用工具。正在做离线桌面 Live2D 陪伴助手 Project ECHO 📻 分享真实 AI 工作流、多模型分工与防踩坑实录，只发跑通的方案 👇`
-  - **Location**：`127.0.0.1` 或 `本地离线运行中 · 暮色电台`
-  - **Website**：`https://project-echo-254.pages.dev`
-  - **Header**：Project ECHO「暮色电台」宽屏实机截图（配简短项目标题）
-
----
-
-## 2. X 算法红线与内容准则
-
-1. **交互权重导向（写给人收藏和转发的内容）**：
-   - 复制链接分享（`20`）与互关好友回复（`20`）远高于引用（`7`）、普通回复（`5`）和点赞（`0.7`）。
-   - 推文必须提供**当场可抄走的清单、步骤或避坑原则**，而非泛泛感慨。
-2. **陌生人优先与冷启动窗口**：
-   - 陌生人推荐池基础分折损为 75%，禁止“大家好 / 官宣”类寒暄开头，第一句必须直接抛痛点、结论或反差。
-   - 小号原创帖的冷启动助推仅在前 **2 小时且曝光 < 200** 时生效，必须在读者活跃时段错峰发布（默认 `9:00 / 12:00 / 15:00 / 18:00 / 21:00`，间隔 3 小时），深夜自动休眠。
-3. **48 小时生命周期与老帖复用**：
-   - 推文在 For You 推荐流存活约 48 小时；好观点应在冷却满 48 小时后换新角度写细重发，避免浪费优质素材。
-4. **绝对风控红线**：
-   - **主帖禁外链**：防止外链降权、隐性限流及 X API 带链高额计费；需贴演示链接时人工在首楼自评补充。
-   - **禁 `#Tag` 堆砌**：正文保持干净，避免触发营销号限流。
-   - **仅用原创素材**：配图/录屏必须为本地原创实机画面。
-   - **拒绝互赞群与刷屏回复**：每天先发主帖，再人工认真回复约 10 位同级别开发者，逐步积累互关圈。
-   - **定期自检账号标签**：发现陌生人曝光异常时访问 `x.com/i/jf/under_the_hood`。
+- **安全基线**：本阶段始终保持 `config/settings.json` 中 `dry_run=true`，禁用真实 X API 发帖、付费自动调用、OAuth 授权与 n8n 激活；配置为 `false`、参数冲突或未知发布参数时直接报错退出。
+- **M0.1（沙盒隔离、个人文风与审稿）**：
+  - 干跑与模拟时钟（`--simulate-hours`）完全在 `data/sandbox/` 内运行，绝不修改正式 [data/ideas.json](data/ideas.json)。
+  - 统一注入 [config/persona.md](config/persona.md) 与本人认可样例 [config/writing_examples.json](config/writing_examples.json)，一次生成「原味 / 吐槽 / 技术」三版候选稿。
+  - 独立审稿状态机（`pending_review → approved → recorded` / `needs_revision`），修改获批正文后批准哈希立即失效。
+  - 增强风控：先提取外链（HTTP/S、Markdown 链接、`www.`、裸域名，避开 `src/run.js` / `ideas.json` / `127.0.0.1`）再清理格式；去 `#Tag` 同时保留 `C#`；基于 `Intl.Segmenter` 的字素安全截断（不切碎组合 emoji）；历史与在审稿去重；套话提示不强行删梗；文件互斥锁、原子写回、旧模拟历史迁移与崩溃日志恢复。
+- **M0.2（离线数据分析、爆款归因与经验反馈）**：
+  - RFC 4180 CSV（兼容 BOM、引号、逗号、换行、19 位长数字字符串 ID）与 JSON 导入，行级校验、重复幂等、同键冲突提示、正式登记需 `--confirm`。
+  - 严格无未来泄漏的 48h 基准计算（最近 30 条已取得 48h 快照的同账号自然原创帖中位数，最少 10 条且 > 0，爆款门槛 `>= 3x`）、95% Wilson 置信区间排行、去最高帖/异常帖对照、同观点重写配对、缺失关注严格留 `null` 不输出 `0`。
+  - 自动生成每周复盘 Markdown（`YYYY-Www.md`）与零 CDN、严格防 XSS 转义的离线单页看板（`dashboard.html`）。
+  - 经验候选仅以 `proposed` 生成且必须附真实样本证据，经作者批准后方可注入同分类提示词，支持到期自动失效与随时撤销。
 
 ---
 
-## 3. 系统架构与目录结构
+## 2. 目录结构
 
 ```text
-x-auto-echo/
-├── README.md
-├── .env.example                 # 环境变量模板（LLM 与 X API 密钥）
-├── .gitignore                   # 严格忽略 .env、node_modules、logs/、*.tmp
-├── package.json                 # Node.js 18+ 配置与 npm test 脚本
-├── config/
-│   ├── settings.json            # 全局开关（dry_run、字数上限、冷却小时数等）
-│   └── prompts/
-│       ├── polish_new.md        # 新观点润色 System Prompt
-│       └── deepen_old.md        # 老帖深化重写 System Prompt
-├── data/
-│   ├── ideas.json               # 核心观点库与发布历史（单一数据源）
-│   └── media/                   # （M2 预留）本地原创截图/短录屏
-├── src/
-│   ├── selector.js              # 调度选题模块（新观点优先 / 忙时捞老帖）
-│   ├── rewriter.js              # OpenAI 兼容 LLM 封装（支持 --mock-llm）
-│   ├── guardrails.js            # 风控闸门（去外链、去标签、加权字数、去重）
-│   ├── publisher.js             # 发布执行器（dry_run 预览 / M1 接 X API v2）
-│   ├── store.js                 # BOM 兼容读取与原子写回
-│   └── run.js                   # 主入口 CLI（供手动测试与 n8n 调用）
-├── workflows/
-│   └── x_auto_publisher.json    # 可一键导入本地 n8n 的定时工作流文件
-├── tests/
-│   └── verify_m0.js             # M0 端到端自动化验证脚本
-└── logs/
-    ├── dry_run_preview.md       # 干跑预览输出（人工审语气）
-    └── errors.log               # 熔断与报错日志
+config/
+  settings.json                   # 节奏、模式、上限与分析参数
+  persona.md                      # 作者口吻与事实红线
+  writing_examples.json           # 本人认可的脱敏文风样例
+  banned_phrases.json             # 套话检查（仅提示，不强行删梗）
+  prompts/{polish_new,deepen_old,review}.md
+src/
+  run.js  selector.js  rewriter.js  guardrails.js  publisher.js  store.js
+  review.js                       # 选稿、编辑、批准、退回、显式文风学习
+  analytics.js                    # 导入、快照、无泄漏基准、Wilson 排行、周报与离线看板
+  insights.js                     # 经验候选、证据校验、批准、撤销与过期检查
+data/
+  ideas.json                      # 正式观点和真实发布历史（干跑永不改动）
+  drafts/                         # 正式候选稿（gitignored）
+  sandbox/                        # 沙盒观点、草稿、分析与报表（gitignored）
+  analytics/                      # 正式分析库与经验库（gitignored）
+  media/                          # 本地原创素材
+workflows/x_auto_publisher.json   # n8n 模板（只导入，不激活）
+tests/
+  verify_m0.js                    # M0 + M0.1 离线自动化测试
+  verify_analytics.js             # M0.2 离线分析与经验测试
+  fixtures/                       # 合成测试夹具与导入模板
+logs/                             # dry_run_preview.md / errors.log（gitignored）
+reports/                          # 正式周报与 dashboard.html（gitignored）
 ```
 
 ---
 
-## 4. 快速开始（M0 干跑闭环）
+## 3. 常用命令（Windows PowerShell / Node.js 18+）
 
-要求：**Node.js 18+**（零第三方依赖，Windows PowerShell 开箱即用）。
-
-### 1. 运行自动化验收测试
+### 离线验收与沙盒演练（不改正式库）
 
 ```powershell
 npm test
-```
-
-### 2. 离线干跑预览（免 API Key）
-
-```powershell
 node src/run.js --dry-run --mock-llm
-```
-
-查看生成的预览文件：`logs/dry_run_preview.md`。
-
-### 3. 模拟 48 小时后忙时捞老帖深化
-
-```powershell
 node src/run.js --dry-run --mock-llm --simulate-hours 50
+node src/run.js --dry-run --mock-llm --simulate-hours 170
+node src/run.js --review
+node src/analytics.js import tests/fixtures/metrics.csv --sandbox
+node src/analytics.js report --sandbox --as-of 2026-12-25T12:00:00+08:00
 ```
 
-### 4. 使用真实 LLM 润色干跑预览（不发真实推文）
-
-复制 `.env.example` 为 `.env` 并填入 `LLM_BASE_URL`、`LLM_API_KEY`、`LLM_MODEL`，然后运行：
+### 日常创作、正式导入与经验管理
 
 ```powershell
+# 录入新观点（支持 --draft 存半成品）
+node src/run.js --add "今天俩 AI 又改了同一个文件" --category "踩坑避雷"
+
+# 使用真实 LLM 干跑预览（先配置 .env，仍仅输出预览不发帖）
 node src/run.js --dry-run
+
+# 审稿操作（切换候选、修改、批准、退回、显式学习文风）
+node src/run.js --review
+node src/run.js --review --select <draft_id> banter
+node src/run.js --review --edit <draft_id> "手改后的正文"
+node src/run.js --review --approve <draft_id>
+node src/run.js --review --learn-style <draft_id>
+
+# 旧库模拟记录迁移（先预检，再加 --confirm 备份分离）
+node src/run.js --migrate
+node src/run.js --migrate --confirm
+
+# 正式数据导入与周报（先预检，再 --confirm 写入）
+node src/analytics.js import data/inbox/metrics.csv
+node src/analytics.js import data/inbox/metrics.csv --confirm
+node src/analytics.js report
+
+# 经验管理（仅已批准、有证据、未过期的经验进入同分类提示词）
+node src/insights.js list
+node src/insights.js approve <rule_id>
+node src/insights.js revoke <rule_id> --reason "后续复盘收藏率下降"
 ```
 
 ---
 
-## 5. 分阶段路线（M0 → M3）
+## 4. 路线图
 
-- **M0 · 骨架搭建与干跑闭环（当前阶段）**：完整目录、Prompt 模板、`src/` 六大核心模块、n8n 工作流模板与 `tests/verify_m0.js`。
-- **M1 · X API v2 真实发帖闭环**：接入 `POST /2/tweets`、OAuth 2.0 Token 刷新与 `429`/`403` 熔断保护。
-- **M2 · 通知与原创媒体增强**：接入 Discord / QQ 通知与 `data/media/` 本地截图/录屏上传。
-- **M3 · 数据反哺**：结合 `starred` 爆款权重与可选 GitHub Commit 自动生成 `draft` 灵感草稿。
+- **M0.1（已完成）**：沙盒隔离、三版候选、个人文风、审稿与哈希失效、增强风控、互斥锁、迁移与恢复。
+- **M0.2（已完成）**：手动数据导入、无泄漏基准、Wilson 区间排行、周报 Markdown、离线单页看板与经验闭环。
+- **M1（后续）**：独立授权后接入 X API v2、OAuth 刷新与 n8n，仅发已批准且内容哈希一致的稿件，按权限自动采样并保留手动导入。
+- **M2（后续）**：GitHub 提交转草稿、ECHO 桌面随手记、原创录屏/截图与 Discord/QQ 通知。
+- **M3（后续）**：跨周期验证、选题建议与个人风格偏好迭代。
