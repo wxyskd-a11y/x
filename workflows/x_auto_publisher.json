@@ -1,19 +1,19 @@
 {
-  "name": "X-Auto-Echo 定时发帖工作流（M0 干跑模板）",
+  "name": "X-Auto-Echo 定时调度工作流（n8n 仅调度，Node.js 统一调用 Codex）",
   "nodes": [
     {
       "parameters": {
-        "content": "## X-Auto-Echo 使用说明\n\n1. **定时节奏**：北京时间每天 `9:00 / 12:00 / 15:00 / 18:00 / 21:00` 触发，深夜自动休眠。\n2. **M0 安全默认**：当前 Execute Command 默认携带 `--dry-run`，仅生成 `logs/dry_run_preview.md`，不会调用真实 X API。\n3. **路径配置**：导入本地 n8n 后，请将 Execute Command 中的项目目录修改为本机实际路径（例如 `C:\\x` 或 `C:\\x_auto`）。\n4. **M1/M2 升级**：M1 验收通过后再移除 `--dry-run` 并将 `config/settings.json` 中 `dry_run` 设为 `false`；M2 可在下方成功/异常分支接入 Discord 或 QQ 通知节点。",
-        "height": 260,
-        "width": 460
+        "content": "## X-Auto-Echo 调度说明（M0.1 / M0.2 安全模板）\n\n1. **职责解耦**：n8n 只负责定时触发，严禁在 n8n 中直接调用 Codex CLI 或拼接提示词；全部模型调用（`codex exec --sandbox read-only`）、并发锁、超时终止与额度熔断均由 Node.js 引擎统一管理。\n2. **创作候选定时**：北京时间每天 `9:00 / 12:00 / 15:00 / 18:00 / 21:00` 触发 `node src/run.js --dry-run`。\n3. **每周复盘定时**：每周日北京时间 `22:00` 触发 `node src/analytics.js report --with-codex`，由本地代码计算确定性指标后再交 Codex 只读提炼待审经验。\n4. **当前安全默认**：工作流保持 `active: false` 且携带 `--dry-run`，导入后请将路径 `C:\\x` 改为你的实际项目目录，先用 `node src/codex.js check` 确认已用 ChatGPT 账号登录。",
+        "height": 280,
+        "width": 520
       },
       "id": "note-setup-guide",
       "name": "配置说明（导入必读）",
       "type": "n8n-nodes-base.stickyNote",
       "typeVersion": 1,
       "position": [
-        220,
-        60
+        200,
+        40
       ]
     },
     {
@@ -28,11 +28,11 @@
         }
       },
       "id": "trigger-active-hours",
-      "name": "活跃时段定时触发（9/12/15/18/21点）",
+      "name": "日内活跃时段触发（9/12/15/18/21点）",
       "type": "n8n-nodes-base.scheduleTrigger",
       "typeVersion": 1.2,
       "position": [
-        260,
+        240,
         380
       ]
     },
@@ -41,11 +41,11 @@
         "command": "cd /d C:\\x && node src/run.js --dry-run"
       },
       "id": "exec-x-auto-echo",
-      "name": "执行 X-Auto-Echo 引擎（M0 干跑）",
+      "name": "Node.js 统一调用 Codex 生成三版候选（干跑）",
       "type": "n8n-nodes-base.executeCommand",
       "typeVersion": 1,
       "position": [
-        520,
+        540,
         380
       ],
       "continueOnFail": true
@@ -77,46 +77,80 @@
       "type": "n8n-nodes-base.if",
       "typeVersion": 2,
       "position": [
-        780,
+        820,
         380
       ]
     },
     {
       "parameters": {},
       "id": "noop-success-hook",
-      "name": "成功占位（M2 接战报通知）",
+      "name": "成功占位（M2 接审稿提醒）",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        1040,
+        1080,
         280
       ]
     },
     {
       "parameters": {},
       "id": "noop-error-hook",
-      "name": "熔断告警占位（M2 接异常通知）",
+      "name": "熔断告警占位（超时/额度熔断通知）",
       "type": "n8n-nodes-base.noOp",
       "typeVersion": 1,
       "position": [
-        1040,
+        1080,
         480
       ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 22 * * 0"
+            }
+          ]
+        }
+      },
+      "id": "trigger-weekly-review",
+      "name": "每周复盘触发（周日 22:00）",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        640
+      ]
+    },
+    {
+      "parameters": {
+        "command": "cd /d C:\\x && node src/analytics.js report --with-codex"
+      },
+      "id": "exec-weekly-codex-report",
+      "name": "Node.js 生成周报并调用 Codex 提炼经验",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        540,
+        640
+      ],
+      "continueOnFail": true
     }
   ],
   "connections": {
-    "活跃时段定时触发（9/12/15/18/21点）": {
+    "日内活跃时段触发（9/12/15/18/21点）": {
       "main": [
         [
           {
-            "node": "执行 X-Auto-Echo 引擎（M0 干跑）",
+            "node": "Node.js 统一调用 Codex 生成三版候选（干跑）",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "执行 X-Auto-Echo 引擎（M0 干跑）": {
+    "Node.js 统一调用 Codex 生成三版候选（干跑）": {
       "main": [
         [
           {
@@ -131,14 +165,25 @@
       "main": [
         [
           {
-            "node": "成功占位（M2 接战报通知）",
+            "node": "成功占位（M2 接审稿提醒）",
             "type": "main",
             "index": 0
           }
         ],
         [
           {
-            "node": "熔断告警占位（M2 接异常通知）",
+            "node": "熔断告警占位（超时/额度熔断通知）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "每周复盘触发（周日 22:00）": {
+      "main": [
+        [
+          {
+            "node": "Node.js 生成周报并调用 Codex 提炼经验",
             "type": "main",
             "index": 0
           }
@@ -152,5 +197,5 @@
     "timezone": "Asia/Shanghai"
   },
   "pinData": {},
-  "versionId": "m0-initial-template"
+  "versionId": "m0.2-codex-scheduler"
 }

@@ -3,6 +3,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { stripBom, readJson } = require('./store');
+const { execCodex } = require('./codex');
+
+const VALID_PROVIDERS = new Set(['codex', 'openai-compatible', 'mock']);
 
 function loadTextIfExists(filePath) {
   if (!filePath || !fs.existsSync(filePath)) {
@@ -478,19 +481,72 @@ async function callOpenAICompatibleLlm(systemPrompt, userPrompt, settings = {}) 
   return content.trim();
 }
 
+function resolveLlmProvider(options = {}, settings = {}) {
+  if (options.mockLlm === true) {
+    return 'mock';
+  }
+  const explicit = options.provider ? String(options.provider).trim().toLowerCase() : '';
+  const configured =
+    settings && settings.llm && settings.llm.provider
+      ? String(settings.llm.provider).trim().toLowerCase()
+      : 'codex';
+  const provider = explicit || configured;
+  if (!VALID_PROVIDERS.has(provider)) {
+    throw new Error(
+      `不支持的 LLM provider：${provider}（可选值：codex / openai-compatible / mock）`
+    );
+  }
+  return provider;
+}
+
+function buildCodexStdinPrompt(systemPrompt, userPrompt) {
+  return [
+    systemPrompt,
+    '',
+    '---',
+    '',
+    '【重要执行约束】',
+    '- 你当前运行在只读沙盒中，严禁修改、创建或删除任何项目文件，严禁执行任何发帖或网络发布命令。',
+    '- 请直接输出严格符合 --output-schema 要求的纯 JSON，不要输出多余解释。',
+    '',
+    userPrompt,
+  ].join('\n');
+}
+
+function normalizeStructuredCandidates(parsed) {
+  const candidates = Array.isArray(parsed && parsed.candidates)
+    ? parsed.candidates
+        .filter((c) => c && typeof c.text === 'string' && c.text.trim())
+        .map((c, idx) => ({
+          variant: c.variant || ['original', 'banter', 'technical'][idx] || `v${idx + 1}`,
+          label: c.label || c.variant || `候选${idx + 1}`,
+          hook: c.hook || '痛点直给',
+          format: c.format || '纯文字',
+          text: c.text.trim(),
+        }))
+    : [];
+  return {
+    needs_material: Boolean(parsed && parsed.needs_material === true),
+    incremental_summary: (parsed && parsed.incremental_summary) || '',
+    candidates,
+    review_notes: Array.isArray(parsed && parsed.review_notes) ? parsed.review_notes : [],
+  };
+}
+
 async function rewriteIdea(selection, options = {}) {
   const configDir = options.configDir || path.resolve(__dirname, '..', 'config');
   const promptsDir = options.promptsDir || path.join(configDir, 'prompts');
+  const schemasDir = options.schemasDir || path.join(configDir, 'schemas');
   const examplesPath = options.examplesPath || path.join(configDir, 'writing_examples.json');
   const settings = options.settings || {};
-  const mockLlm = options.mockLlm === true;
   const activeInsights = Array.isArray(options.activeInsights) ? options.activeInsights : [];
+  const provider = resolveLlmProvider(options, settings);
 
   const examples = loadApprovedExamples(examplesPath, selection.idea && selection.idea.category);
   const systemPrompt = buildSystemPrompt(promptsDir, selection.mode, configDir);
   const userPrompt = buildUserPrompt(selection, settings, { examples, activeInsights });
 
-  if (mockLlm) {
+  if (provider === 'mock') {
     const mock = generateMockCandidates(selection, { activeInsights });
     return {
       text: mock.candidates[0] ? mock.candidates[0].text : '',
@@ -500,6 +556,36 @@ async function rewriteIdea(selection, options = {}) {
       reviewNotes: mock.review_notes,
       appliedInsightIds: mock.applied_insight_ids,
       provider: 'mock-llm',
+      systemPrompt,
+      userPrompt,
+    };
+  }
+
+  if (provider === 'codex') {
+    // 严格使用官方 Codex CLI（只读沙盒 + stdin 传参 + JSON Schema），失败直接熔断，禁止自动回退到付费 API
+    const schemaPath = path.join(schemasDir, 'candidates_output.schema.json');
+    const combinedPrompt = buildCodexStdinPrompt(systemPrompt, userPrompt);
+    const codexRunner = typeof options.codexExec === 'function' ? options.codexExec : execCodex;
+    const codexRes = await codexRunner({
+      prompt: combinedPrompt,
+      schemaPath,
+      settings,
+      codexConfig: options.codexConfig,
+      circuitPath: options.circuitPath,
+      lockDir: options.lockDir,
+      cwd: options.cwd,
+      now: options.now,
+      taskKey: `rewrite_${selection.idea.id}_r${selection.round}`,
+    });
+    const normalized = normalizeStructuredCandidates(codexRes.parsed);
+    return {
+      text: normalized.candidates[0] ? normalized.candidates[0].text : '',
+      candidates: normalized.candidates,
+      needsMaterial: normalized.needs_material,
+      incrementalSummary: normalized.incremental_summary,
+      reviewNotes: normalized.review_notes,
+      appliedInsightIds: activeInsights.map((i) => i.id),
+      provider: 'codex-cli',
       systemPrompt,
       userPrompt,
     };
@@ -521,6 +607,9 @@ async function rewriteIdea(selection, options = {}) {
 }
 
 module.exports = {
+  VALID_PROVIDERS,
+  resolveLlmProvider,
+  buildCodexStdinPrompt,
   loadPromptTemplate,
   loadApprovedExamples,
   buildSystemPrompt,

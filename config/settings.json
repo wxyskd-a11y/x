@@ -16,6 +16,19 @@
   "max_llm_calls_per_run": 2,
   "daily_api_budget_usd": 0.15,
   "monthly_api_budget_usd": 3,
+  "llm": {
+    "provider": "codex",
+    "allow_fallback_to_paid_api": false,
+    "codex": {
+      "bin": "codex",
+      "auth_mode": "chatgpt",
+      "model": "",
+      "sandbox": "read-only",
+      "timeout_ms": 90000,
+      "max_concurrency": 1,
+      "quota_cooldown_minutes": 180
+    }
+  },
   "analytics": {
     "primary_window_hours": 48,
     "tolerance_hours": 2,

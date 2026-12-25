@@ -22,6 +22,19 @@ const DEFAULT_SETTINGS = {
   max_llm_calls_per_run: 2,
   daily_api_budget_usd: 0.15,
   monthly_api_budget_usd: 3,
+  llm: {
+    provider: 'codex',
+    allow_fallback_to_paid_api: false,
+    codex: {
+      bin: 'codex',
+      auth_mode: 'chatgpt',
+      model: '',
+      sandbox: 'read-only',
+      timeout_ms: 90000,
+      max_concurrency: 1,
+      quota_cooldown_minutes: 180,
+    },
+  },
   analytics: {
     primary_window_hours: 48,
     tolerance_hours: 2,
@@ -90,13 +103,29 @@ function loadSettings(settingsPath) {
   if (!fs.existsSync(settingsPath)) {
     return {
       ...DEFAULT_SETTINGS,
+      llm: {
+        ...DEFAULT_SETTINGS.llm,
+        codex: { ...DEFAULT_SETTINGS.llm.codex },
+      },
       analytics: { ...DEFAULT_SETTINGS.analytics },
     };
   }
   const parsed = readJson(settingsPath);
+  const parsedLlm = parsed && typeof parsed.llm === 'object' ? parsed.llm : {};
+  const parsedCodex =
+    parsedLlm && typeof parsedLlm.codex === 'object' ? parsedLlm.codex : {};
+
   return {
     ...DEFAULT_SETTINGS,
     ...parsed,
+    llm: {
+      ...DEFAULT_SETTINGS.llm,
+      ...parsedLlm,
+      codex: {
+        ...DEFAULT_SETTINGS.llm.codex,
+        ...parsedCodex,
+      },
+    },
     analytics: {
       ...DEFAULT_SETTINGS.analytics,
       ...(parsed && typeof parsed.analytics === 'object' ? parsed.analytics : {}),

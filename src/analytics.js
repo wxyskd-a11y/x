@@ -17,6 +17,7 @@ const {
 } = require('./store');
 const { listDrafts, markDraftRecorded } = require('./review');
 const { loadInsights, upsertProposedInsights } = require('./insights');
+const { execCodex } = require('./codex');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ANALYTICS_VERSION = 'm0.2.0';
@@ -1429,6 +1430,49 @@ function renderMarkdownReport(data) {
   }
   lines.push('');
 
+  if (data.codex_analysis) {
+    lines.push('## 6. Codex 深度归因与内容创作经验提炼（只读分析）');
+    lines.push('');
+    if (data.codex_analysis.ok) {
+      const ca = data.codex_analysis.result;
+      lines.push(`- **一句话总评**：${ca.summary || '无'}`);
+      if (Array.isArray(ca.attribution_notes) && ca.attribution_notes.length > 0) {
+        lines.push('- **归因观察与猜测**：');
+        for (const note of ca.attribution_notes) {
+          lines.push(`  - ${note}`);
+        }
+      }
+      if (Array.isArray(ca.next_week_experiments) && ca.next_week_experiments.length > 0) {
+        lines.push('- **下周建议尝试的实验**：');
+        for (const exp of ca.next_week_experiments) {
+          lines.push(`  - ${exp}`);
+        }
+      }
+      if (Array.isArray(ca.risks) && ca.risks.length > 0) {
+        lines.push('- **统计与内容风险提示**：');
+        for (const risk of ca.risks) {
+          lines.push(`  - ${risk}`);
+        }
+      }
+      if (
+        Array.isArray(data.codex_analysis.accepted_insights) &&
+        data.codex_analysis.accepted_insights.length > 0
+      ) {
+        lines.push('- **已入库待审经验（status=proposed，需人工批准）**：');
+        for (const ins of data.codex_analysis.accepted_insights) {
+          lines.push(
+            `  - [\`${ins.id}\`]（${ins.scope}｜样本 n=${ins.sample_size}）：${ins.hypothesis}`
+          );
+        }
+      }
+    } else {
+      lines.push(
+        `- **Codex 分析未执行（已保留本地确定性周报，未回退付费 API）**：\`${data.codex_analysis.code || 'ERROR'}\` — ${data.codex_analysis.error}`
+      );
+    }
+    lines.push('');
+  }
+
   return lines.join('\n');
 }
 
@@ -1737,6 +1781,175 @@ function renderDashboardHtml(data) {
 `;
 }
 
+async function analyzeReportWithCodex(data, options = {}) {
+  const configDir = options.configDir || path.join(ROOT_DIR, 'config');
+  const promptPath = path.join(configDir, 'prompts', 'weekly_analysis.md');
+  const personaPath = path.join(configDir, 'persona.md');
+  const schemaPath = path.join(configDir, 'schemas', 'weekly_analysis.schema.json');
+
+  const taskPrompt = fs.existsSync(promptPath)
+    ? stripBom(fs.readFileSync(promptPath, 'utf8')).trim()
+    : '请只读分析 <data> 中的周报统计数据，提炼内容创作经验，输出 JSON。';
+  const persona = fs.existsSync(personaPath)
+    ? stripBom(fs.readFileSync(personaPath, 'utf8')).trim()
+    : '';
+
+  const compactSummary = {
+    report_week: data.report_week,
+    as_of_beijing: data.as_of_beijing,
+    sandbox: data.sandbox,
+    parameters: data.parameters,
+    coverage: data.coverage,
+    overall: data.overall,
+    category_summaries: data.category_summaries,
+    weekly_trend: data.weekly_trend,
+    rewrite_pairs: data.rewrite_pairs,
+    top_posts: data.top_posts.map((p) => ({
+      tweet_id: p.tweet_id,
+      category: p.category,
+      hook: p.hook,
+      format: p.format,
+      impressions_48h: p.impressions_48h,
+      multiple: p.multiple,
+      anomaly_note: p.anomaly_note,
+      text: p.text,
+    })),
+    bottom_posts: data.bottom_posts.map((p) => ({
+      tweet_id: p.tweet_id,
+      category: p.category,
+      hook: p.hook,
+      format: p.format,
+      impressions_48h: p.impressions_48h,
+      multiple: p.multiple,
+      text: p.text,
+    })),
+    paired_comparisons: data.paired_comparisons,
+  };
+
+  const fullPrompt = [
+    persona,
+    '',
+    '---',
+    '',
+    taskPrompt,
+    '',
+    '<data>',
+    JSON.stringify(compactSummary, null, 2).replace(/<\/data>/gi, '</data_escaped>'),
+    '</data>',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const codexRunner = typeof options.codexExec === 'function' ? options.codexExec : execCodex;
+  const validPostIdSet = new Set((data.all_qualified_posts || []).map((p) => p.tweet_id));
+
+  try {
+    const res = await codexRunner({
+      prompt: fullPrompt,
+      schemaPath,
+      settings: options.settings,
+      codexConfig: options.codexConfig,
+      circuitPath: options.circuitPath,
+      lockDir: options.lockDir,
+      now: new Date(data.as_of),
+      taskKey: `weekly_analysis_${data.report_week}`,
+    });
+
+    const parsed = res.parsed || {};
+    const rawInsights = Array.isArray(parsed.proposed_insights) ? parsed.proposed_insights : [];
+    const acceptedInsights = [];
+
+    rawInsights.forEach((item, idx) => {
+      if (!item || !item.hypothesis) return;
+      const verifiedIds = (Array.isArray(item.evidence_post_ids) ? item.evidence_post_ids : []).filter(
+        (id) => validPostIdSet.has(String(id))
+      );
+      if (verifiedIds.length === 0) {
+        return; // 拒绝无真实证据或幻觉 ID 的经验
+      }
+      const verifiedCounters = (Array.isArray(item.counterexamples) ? item.counterexamples : []).filter(
+        (id) => validPostIdSet.has(String(id))
+      );
+      acceptedInsights.push({
+        id: `rule_${data.report_week.toLowerCase().replace('-', '')}_codex_${data.sandbox ? 'sbx_' : ''}${String(idx + 1).padStart(2, '0')}`,
+        status: 'proposed',
+        source: 'codex-weekly-analysis',
+        is_sandbox: data.sandbox,
+        scope: item.scope || '全局',
+        hypothesis: String(item.hypothesis).trim(),
+        metric: item.metric || 'bookmarks_per_1000',
+        evidence_post_ids: verifiedIds,
+        counterexamples: verifiedCounters,
+        period: data.report_week,
+        report_id: data.report_week,
+        sample_size: verifiedIds.length,
+        review_after_days: 28,
+        created_at: data.as_of,
+      });
+    });
+
+    return {
+      ok: true,
+      result: parsed,
+      accepted_insights: acceptedInsights,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      code: err && err.code ? err.code : 'CODEX_ANALYSIS_FAILED',
+      error: err && err.message ? err.message : String(err),
+      accepted_insights: [],
+    };
+  }
+}
+
+async function generateReportsWithCodex(options = {}) {
+  const isSandbox = options.sandbox === true;
+  const data = buildAnalyticsReportData(options);
+  const codexAnalysis = await analyzeReportWithCodex(data, options);
+  data.codex_analysis = codexAnalysis;
+
+  const reportsDir =
+    options.reportsDir ||
+    (isSandbox
+      ? path.join(ROOT_DIR, 'data', 'sandbox', 'reports')
+      : path.join(ROOT_DIR, 'reports'));
+  const analyticsDir =
+    options.analyticsDir ||
+    (isSandbox
+      ? path.join(ROOT_DIR, 'data', 'sandbox', 'analytics')
+      : path.join(ROOT_DIR, 'data', 'analytics'));
+
+  fs.mkdirSync(reportsDir, { recursive: true });
+  const mdPath = path.join(reportsDir, `${data.report_week}.md`);
+  const htmlPath = path.join(reportsDir, 'dashboard.html');
+  const insightsPath = path.join(analyticsDir, 'insights.json');
+
+  const markdown = renderMarkdownReport(data);
+  const html = renderDashboardHtml(data);
+
+  fs.writeFileSync(mdPath, markdown, 'utf8');
+  fs.writeFileSync(htmlPath, html, 'utf8');
+
+  const allProposed = [
+    ...(data.proposed_insights || []),
+    ...(codexAnalysis.accepted_insights || []),
+  ];
+  if (allProposed.length > 0) {
+    upsertProposedInsights(insightsPath, allProposed);
+  }
+
+  return {
+    data,
+    codexAnalysis,
+    mdPath,
+    htmlPath,
+    insightsPath,
+    markdown,
+    html,
+  };
+}
+
 function generateReports(options = {}) {
   const isSandbox = options.sandbox === true;
   const data = buildAnalyticsReportData(options);
@@ -1787,6 +2000,7 @@ function parseAnalyticsArgs(argv) {
     filePath: null,
     sandbox: false,
     confirm: false,
+    withCodex: false,
     asOf: null,
     analyticsDir: null,
     reportsDir: null,
@@ -1805,6 +2019,8 @@ function parseAnalyticsArgs(argv) {
       args.sandbox = true;
     } else if (token === '--confirm') {
       args.confirm = true;
+    } else if (token === '--with-codex') {
+      args.withCodex = true;
     } else if (token === '--as-of') {
       args.asOf = argv[i + 1];
       i += 1;
@@ -1826,7 +2042,7 @@ function parseAnalyticsArgs(argv) {
   return args;
 }
 
-function main() {
+async function main() {
   let args;
   try {
     args = parseAnalyticsArgs(process.argv.slice(2));
@@ -1843,7 +2059,7 @@ function main() {
         '用法：',
         '  node src/analytics.js import <csv|json> --sandbox',
         '  node src/analytics.js import <csv|json> [--confirm]',
-        '  node src/analytics.js report [--sandbox] [--as-of 2026-12-25T12:00:00+08:00]',
+        '  node src/analytics.js report [--sandbox] [--as-of 2026-12-25T12:00:00+08:00] [--with-codex]',
       ].join('\n')
     );
     return;
@@ -1885,21 +2101,33 @@ function main() {
     }
 
     if (args.cmd === 'report') {
-      const res = generateReports({
+      const reportOpts = {
         sandbox: args.sandbox,
         asOf: args.asOf,
         analyticsDir: args.analyticsDir,
         reportsDir: args.reportsDir,
         ideasPath: args.ideasPath,
-      });
+      };
+      const res = args.withCodex
+        ? await generateReportsWithCodex(reportOpts)
+        : generateReports(reportOpts);
+      const codexCount =
+        res.codexAnalysis && res.codexAnalysis.accepted_insights
+          ? res.codexAnalysis.accepted_insights.length
+          : 0;
       console.log(
         [
           `[Analytics] 周报与离线看板生成成功（${res.data.sandbox ? 'SANDBOX 隔离输出' : 'FORMAL 正式输出'}）`,
           `  周次: ${res.data.report_week} | 截至: ${res.data.as_of_beijing}`,
           `  周报 Markdown: ${res.mdPath}`,
           `  离线看板 HTML: ${res.htmlPath}`,
-          `  新增经验候选: ${res.data.proposed_insights.length}（状态均为 proposed，需人工批准）`,
-        ].join('\n')
+          `  新增统计经验候选: ${res.data.proposed_insights.length}（状态均为 proposed，需人工批准）`,
+          args.withCodex
+            ? `  Codex 深度复盘: ${res.codexAnalysis.ok ? `成功（新增待审经验 ${codexCount} 条）` : `熔断/未执行（${res.codexAnalysis.code}）`}`
+            : '',
+        ]
+          .filter(Boolean)
+          .join('\n')
       );
       return;
     }
@@ -1929,7 +2157,9 @@ module.exports = {
   buildAnalyticsReportData,
   renderMarkdownReport,
   renderDashboardHtml,
+  analyzeReportWithCodex,
   generateReports,
+  generateReportsWithCodex,
   escapeHtml,
   safeJsonForScript,
 };

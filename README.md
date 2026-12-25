@@ -28,9 +28,11 @@ config/
   persona.md                      # 作者口吻与事实红线
   writing_examples.json           # 本人认可的脱敏文风样例
   banned_phrases.json             # 套话检查（仅提示，不强行删梗）
-  prompts/{polish_new,deepen_old,review}.md
+  prompts/{polish_new,deepen_old,review,weekly_analysis}.md
+  schemas/{candidates_output,weekly_analysis}.schema.json
 src/
   run.js  selector.js  rewriter.js  guardrails.js  publisher.js  store.js
+  codex.js                        # 官方 Codex CLI 只读沙盒封装、超时/并发/额度熔断与登录检查
   review.js                       # 选稿、编辑、批准、退回、显式文风学习
   analytics.js                    # 导入、快照、无泄漏基准、Wilson 排行、周报与离线看板
   insights.js                     # 经验候选、证据校验、批准、撤销与过期检查
@@ -71,8 +73,21 @@ node src/analytics.js report --sandbox --as-of 2026-12-25T12:00:00+08:00
 # 录入新观点（支持 --draft 存半成品）
 node src/run.js --add "今天俩 AI 又改了同一个文件" --category "踩坑避雷"
 
-# 使用真实 LLM 干跑预览（先配置 .env，仍仅输出预览不发帖）
+# 检查本机官方 Codex CLI 安装与 ChatGPT 订阅登录状态（Windows PowerShell）
+node src/codex.js check
+# 或
+node src/run.js --check-codex
+
+# 按 config/settings.json 的 llm.provider 干跑预览（默认 codex；可选 openai-compatible / mock）
 node src/run.js --dry-run
+node src/run.js --dry-run --provider codex
+node src/run.js --dry-run --provider openai-compatible
+
+# 每周基于真实运营数据调用 Codex 深度归因并提炼待审经验（只读沙盒，不自动生效）
+node src/analytics.js report --with-codex
+
+# 若触发额度熔断后已恢复额度，可手动重置熔断状态
+node src/codex.js reset-circuit
 
 # 审稿操作（切换候选、修改、批准、退回、显式学习文风）
 node src/run.js --review

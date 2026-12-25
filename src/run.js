@@ -15,9 +15,10 @@ const {
   migrateLegacyHistory,
 } = require('./store');
 const { selectNextIdeaDetailed } = require('./selector');
-const { rewriteIdea } = require('./rewriter');
+const { rewriteIdea, VALID_PROVIDERS } = require('./rewriter');
 const { applyGuardrails } = require('./guardrails');
 const { publish } = require('./publisher');
+const { CodexError, checkCodexEnvironment } = require('./codex');
 const {
   listDrafts,
   getActiveDrafts,
@@ -54,6 +55,7 @@ function parseArgs(argv) {
     dryRun: false,
     dryRunExplicit: false,
     mockLlm: false,
+    provider: null,
     simulateHours: 0,
     sandbox: false,
     confirm: false,
@@ -101,6 +103,18 @@ function parseArgs(argv) {
       args.dryRunExplicit = true;
     } else if (token === '--mock-llm') {
       args.mockLlm = true;
+    } else if (token === '--provider') {
+      const p = String(argv[i + 1] || '').trim().toLowerCase();
+      if (!VALID_PROVIDERS.has(p)) {
+        throw new Error(`--provider 仅支持 codex / openai-compatible / mock，收到：${p || '(空)'}`);
+      }
+      args.provider = p;
+      i += 1;
+    } else if (token === '--check-codex') {
+      if (args.mode !== 'run') {
+        throw new Error('参数冲突：不能同时指定多个主操作模式');
+      }
+      args.mode = 'check-codex';
     } else if (token === '--sandbox') {
       args.sandbox = true;
     } else if (token === '--confirm') {
@@ -230,7 +244,10 @@ function printHelp() {
       '  node src/run.js --dry-run --mock-llm',
       '  node src/run.js --dry-run --mock-llm --simulate-hours 50',
       '  node src/run.js --dry-run --mock-llm --simulate-hours 170',
-      '  node src/run.js --dry-run                       # 使用真实 LLM 干跑预览（不发帖、不改正式库）',
+      '  node src/run.js --dry-run                       # 按 settings.json 的 llm.provider 干跑（默认 codex）',
+      '  node src/run.js --dry-run --provider codex      # 使用官方 Codex CLI（只读沙盒、ChatGPT 订阅额度）',
+      '  node src/run.js --dry-run --provider openai-compatible # 切换到 OpenAI 兼容 API',
+      '  node src/run.js --check-codex                   # 检查本机 Codex CLI 安装与登录状态',
       '  node src/run.js --review                        # 列出正式与沙盒候选草稿',
       '  node src/run.js --review --select <draft_id> <original|banter|technical>',
       '  node src/run.js --review --edit <draft_id> "修改后的正文"',
@@ -356,14 +373,39 @@ async function runPipeline(options = {}) {
           provider: custom.provider || 'custom',
         };
       } else {
-        draftResult = await rewriteIdea(selection, {
-          mockLlm: options.mockLlm === true,
-          settings,
-          promptsDir,
-          configDir,
-          examplesPath: options.examplesPath || path.join(configDir, 'writing_examples.json'),
-          activeInsights,
-        });
+        try {
+          draftResult = await rewriteIdea(selection, {
+            mockLlm: options.mockLlm === true,
+            provider: options.provider || null,
+            settings,
+            promptsDir,
+            configDir,
+            schemasDir: options.schemasDir || path.join(configDir, 'schemas'),
+            examplesPath: options.examplesPath || path.join(configDir, 'writing_examples.json'),
+            activeInsights,
+            codexExec: options.codexExec,
+            codexConfig: options.codexConfig,
+            circuitPath: options.circuitPath,
+            lockDir: options.lockDir,
+            now: effectiveNow,
+          });
+        } catch (err) {
+          if (err instanceof CodexError || (err && String(err.code || '').startsWith('CODEX_'))) {
+            appendErrorLog(errorLogPath, `Codex 执行熔断（${err.code}）：${err.message}`, {
+              ideaId: selection.idea.id,
+              mode: selection.mode,
+              round: selection.round,
+              code: err.code,
+            });
+            return {
+              status: 'error',
+              reason: err.code,
+              error: err.message,
+              selection,
+            };
+          }
+          throw err;
+        }
       }
 
       if (draftResult.needsMaterial) {
@@ -658,6 +700,23 @@ async function main() {
     if (args.mode === 'migrate') {
       handleMigrateCommand(args);
       return;
+    }
+    if (args.mode === 'check-codex') {
+      const status = await checkCodexEnvironment({
+        settings: loadSettings(args.settingsPath),
+      });
+      console.log('[X-Auto-Echo] Codex CLI 环境与登录检查：');
+      console.log(`  CLI 已安装: ${status.installed ? `是 (${status.binPath})` : '否'}`);
+      if (status.version) console.log(`  版本: ${status.version}`);
+      console.log(`  登录状态: ${status.loggedIn ? `已登录 (${status.authType})` : '未登录'}`);
+      console.log(`  额度熔断: ${status.circuitOpen ? '生效中' : '正常'}`);
+      if (status.nextSteps && status.nextSteps.length > 0) {
+        console.log('  建议在 PowerShell 执行：');
+        for (const step of status.nextSteps) {
+          console.log(`    ${step}`);
+        }
+      }
+      process.exit(status.installed && status.loggedIn ? 0 : 1);
     }
 
     const result = await runPipeline(args);
