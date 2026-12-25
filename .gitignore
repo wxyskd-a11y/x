@@ -15,6 +15,7 @@ data/drafts/
 data/sandbox/
 data/analytics/
 data/inbox/
+data/x_tokens.json
 
 # Backups, locks, journals & atomic temp files
 *.tmp

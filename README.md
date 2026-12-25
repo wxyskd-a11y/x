@@ -33,9 +33,16 @@ config/
 src/
   run.js  selector.js  rewriter.js  guardrails.js  publisher.js  store.js
   codex.js                        # 官方 Codex CLI 只读沙盒封装、超时/并发/额度熔断与登录检查
+  x_api.js                        # M1 X API v2 发帖、OAuth 2.0 刷新、403/429 与预算熔断、可选指标采样
+  notify.js                       # 候选稿推送提醒（本地摘要 + 可选 Discord / Webhook）
+  studio.js                       # 本地 127.0.0.1 随手记（支持拖拽配图）& 三版可视化选稿工作台
   review.js                       # 选稿、编辑、批准、退回、显式文风学习
   analytics.js                    # 导入、快照、无泄漏基准、Wilson 排行、周报与离线看板
   insights.js                     # 经验候选、证据校验、批准、撤销与过期检查
+scripts/
+  create_shortcuts.ps1            # 一键在 Windows 桌面创建“X-Auto-Echo 随手记”快捷方式
+X-Auto-Echo-随手记.cmd            # 双击启动本地放素材 & 选稿工作台
+快速记一条.cmd                    # 双击 3 秒终端速记一条大白话观点
 data/
   ideas.json                      # 正式观点和真实发布历史（干跑永不改动）
   drafts/                         # 正式候选稿（gitignored）
@@ -86,8 +93,18 @@ node src/run.js --dry-run --provider openai-compatible
 # 每周基于真实运营数据调用 Codex 深度归因并提炼待审经验（只读沙盒，不自动生效）
 node src/analytics.js report --with-codex
 
-# 若触发额度熔断后已恢复额度，可手动重置熔断状态
-node src/codex.js reset-circuit
+# 双击或命令行启动本地“随手记 & 选稿工作台”（127.0.0.1:3847，支持拖拽截图到 data/media/）
+npm run studio
+# 重新生成 Windows 桌面快捷方式
+powershell -ExecutionPolicy Bypass -File scripts\create_shortcuts.ps1
+
+# M1 半自动工作流（先推给你挑选，绝不自动发帖）
+node src/run.js --prepare                                # 生成正式三版候选并推送提醒（不发帖）
+node src/run.js --review --approve <draft_id>            # 批准你挑中的版本并锁定内容哈希
+node src/run.js --publish-approved <draft_id>            # 发布前安全预检（不发帖）
+node src/run.js --publish-approved <draft_id> --confirm  # 二次确认后通过 X API v2 发布此条
+node src/run.js --check-x                                # 检查 X OAuth 2.0 鉴权、熔断与预算
+node src/analytics.js sync-x                             # 按权限可选同步 X 推文指标快照
 
 # 审稿操作（切换候选、修改、批准、退回、显式学习文风）
 node src/run.js --review

@@ -1,17 +1,21 @@
 {
   "name": "x-auto-echo",
-  "version": "0.2.1",
-  "description": "个人开发者的 X 创作、个性化审稿、Codex CLI 只读调度与离线复盘助手",
+  "version": "1.0.0",
+  "description": "个人开发者的 X 创作、个性化审稿、Codex CLI 调度、M1 人工批准发帖与离线复盘助手",
   "main": "src/run.js",
   "engines": {
     "node": ">=18.0.0"
   },
   "scripts": {
-    "test": "node tests/verify_m0.js && node tests/verify_analytics.js && node tests/verify_codex.js",
+    "test": "node tests/verify_m0.js && node tests/verify_analytics.js && node tests/verify_codex.js && node tests/verify_m1.js",
     "test:m0": "node tests/verify_m0.js",
     "test:analytics": "node tests/verify_analytics.js",
     "test:codex": "node tests/verify_codex.js",
+    "test:m1": "node tests/verify_m1.js",
+    "studio": "node src/studio.js --open",
+    "prepare": "node src/run.js --prepare",
     "codex:check": "node src/codex.js check",
+    "x:check": "node src/run.js --check-x",
     "dry-run": "node src/run.js --dry-run",
     "dry-run:mock": "node src/run.js --dry-run --mock-llm",
     "review": "node src/run.js --review"

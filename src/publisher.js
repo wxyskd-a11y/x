@@ -2,6 +2,22 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  loadIdeas,
+  saveIdeasAtomic,
+  saveJsonAtomic,
+  readJson,
+  backupFile,
+  recordPublished,
+  beginJournal,
+  updateJournal,
+  completeJournal,
+  listPendingJournals,
+  sha256Text,
+} = require('./store');
+const { applyGuardrails } = require('./guardrails');
+const { loadDraft, verifyApprovalIntegrity, markDraftRecorded } = require('./review');
+const { postTweet, checkBudgetAndLimits, isXCircuitOpen, XApiError } = require('./x_api');
 
 function formatLocalTimestamp(date, timezone = 'Asia/Shanghai') {
   try {
@@ -191,8 +207,226 @@ async function publish(options) {
   };
 }
 
+async function publishApprovedDraft(options = {}) {
+  const {
+    draftId,
+    draftsDir,
+    ideasPath,
+    analyticsDir,
+    settings = {},
+    confirm = false,
+    now = new Date(),
+    tokenPath,
+    circuitPath,
+    usagePath,
+    fetchFn,
+    apiBase,
+  } = options;
+
+  if (!draftId) {
+    return { ok: false, reason: 'missing_draft_id', error: '请指定要发布的已批准草稿 ID' };
+  }
+
+  if (settings.emergency_stop === true) {
+    return { ok: false, reason: 'emergency_stop', error: 'emergency_stop 已开启，禁止一切发布操作' };
+  }
+
+  const draft = loadDraft(draftsDir, draftId);
+  if (draft.is_sandbox) {
+    return {
+      ok: false,
+      reason: 'sandbox_draft_forbidden',
+      error: `草稿 ${draftId} 是沙盒模拟稿，严禁发布到真实 X 账号`,
+    };
+  }
+  if (draft.status === 'recorded') {
+    return {
+      ok: false,
+      reason: 'already_recorded',
+      error: `草稿 ${draftId} 已登记发布（tweet_id=${draft.recorded_tweet_id}），禁止重复发帖`,
+    };
+  }
+  if (draft.status !== 'approved' || !verifyApprovalIntegrity(draft)) {
+    return {
+      ok: false,
+      reason: 'approval_required_or_invalid',
+      error: `草稿 ${draftId} 未批准或正文被修改导致批准哈希失效，请先重新审稿并批准`,
+    };
+  }
+
+  const ideas = fs.existsSync(ideasPath) ? loadIdeas(ideasPath) : [];
+  const matchedIdea = ideas.find((i) => i.id === draft.idea_id);
+  const guardResult = applyGuardrails(draft.final_text, {
+    history: matchedIdea ? matchedIdea.history : [],
+    settings,
+  });
+  if (!guardResult.ok) {
+    return {
+      ok: false,
+      reason: `guardrails_${guardResult.reason}`,
+      error: `发布前风控复核未通过：${guardResult.reason}`,
+      guardResult,
+    };
+  }
+
+  const journalDir = path.join(analyticsDir, 'journals');
+  const uncertainJournals = listPendingJournals(journalDir).filter(
+    (j) => j.record && j.record.status === 'uncertain'
+  );
+  if (uncertainJournals.length > 0) {
+    return {
+      ok: false,
+      reason: 'pending_reconciliation',
+      error: `存在 ${uncertainJournals.length} 条结果不明的发帖流水，请先核对 X 主页并清理对账后再发新帖`,
+      uncertainJournals: uncertainJournals.map((j) => j.record),
+    };
+  }
+
+  const circuit = isXCircuitOpen(circuitPath, now);
+  if (circuit.open) {
+    return {
+      ok: false,
+      reason: 'X_API_CIRCUIT_OPEN',
+      error: `X API 熔断生效中（剩余约 ${circuit.remainingMinutes} 分钟，冷却至 ${circuit.state.cooldown_until}）`,
+    };
+  }
+
+  const budgetCheck = checkBudgetAndLimits(usagePath, settings, now);
+  if (!budgetCheck.ok) {
+    return {
+      ok: false,
+      reason: budgetCheck.code,
+      error: budgetCheck.message,
+    };
+  }
+
+  // 未显式传入 --confirm 时，只做发布前安全预检，绝不发出真实 HTTP 请求
+  if (!confirm) {
+    return {
+      ok: true,
+      preflightOnly: true,
+      draftId: draft.draft_id,
+      ideaId: draft.idea_id,
+      approvedTextHash: draft.approved_text_hash,
+      text: draft.final_text,
+      weightedLength: guardResult.weightedLength,
+      estimatedCostUsd: budgetCheck.estimatedCostUsd,
+      stats: budgetCheck.stats,
+    };
+  }
+
+  const { journalPath } = beginJournal(journalDir, {
+    type: 'publish_approved_tweet',
+    status: 'publishing',
+    draft_id: draft.draft_id,
+    idea_id: draft.idea_id,
+    text_hash: sha256Text(draft.final_text),
+  });
+
+  let apiResult;
+  try {
+    apiResult = await postTweet(draft.final_text, {
+      settings,
+      now,
+      tokenPath,
+      circuitPath,
+      usagePath,
+      fetchFn,
+      apiBase,
+    });
+  } catch (err) {
+    if (err instanceof XApiError && err.code === 'X_API_UNCERTAIN_OUTCOME') {
+      updateJournal(journalPath, {
+        status: 'uncertain',
+        error: err.message,
+      });
+    } else {
+      completeJournal(journalPath);
+    }
+    return {
+      ok: false,
+      reason: (err && err.code) || 'X_API_POST_FAILED',
+      error: err.message,
+    };
+  }
+
+  updateJournal(journalPath, {
+    status: 'tweet_created',
+    tweet_id: apiResult.tweetId,
+    posted_at: apiResult.postedAt,
+  });
+
+  // 1. 原子写回正式 data/ideas.json（先备份）
+  let backupPath = null;
+  if (matchedIdea && fs.existsSync(ideasPath)) {
+    backupPath = backupFile(ideasPath);
+    const updatedIdeas = recordPublished(
+      ideas,
+      draft.idea_id,
+      {
+        round: draft.round || (matchedIdea.post_count || 0) + 1,
+        mode: draft.mode || 'new',
+        angle: draft.angle || matchedIdea.style || draft.category,
+        posted_at: apiResult.postedAt,
+        tweet_id: apiResult.tweetId,
+        draft_id: draft.draft_id,
+        category: draft.category || matchedIdea.category || '未分类',
+        text: draft.final_text,
+      },
+      settings
+    );
+    saveIdeasAtomic(ideasPath, updatedIdeas);
+  }
+
+  // 2. 标记草稿为 recorded
+  markDraftRecorded(draftsDir, draft.draft_id, apiResult.tweetId, apiResult.postedAt);
+
+  // 3. 自动登记到正式分析库 posts.json（供后续 48h 采样覆盖率追踪）
+  if (analyticsDir) {
+    fs.mkdirSync(analyticsDir, { recursive: true });
+    const postsPath = path.join(analyticsDir, 'posts.json');
+    const existingPosts = fs.existsSync(postsPath) ? readJson(postsPath) : [];
+    if (!existingPosts.some((p) => p && String(p.tweet_id) === String(apiResult.tweetId))) {
+      existingPosts.push({
+        tweet_id: apiResult.tweetId,
+        idea_id: draft.idea_id || null,
+        posted_at: apiResult.postedAt,
+        post_type: 'original',
+        category: draft.category || '未分类',
+        hook: draft.hook || '未标注',
+        format: draft.format || '纯文字',
+        text: draft.final_text,
+        has_question: /[?？]/.test(draft.final_text),
+        weighted_length: guardResult.weightedLength,
+        mode: draft.mode || 'new',
+        edited_by_author: Boolean(draft.edited_by_author),
+        experiment_id: null,
+        experiment_arm: null,
+        anomaly_note: null,
+        deleted: false,
+        is_sandbox: false,
+      });
+      saveJsonAtomic(postsPath, existingPosts);
+    }
+  }
+
+  completeJournal(journalPath);
+
+  return {
+    ok: true,
+    preflightOnly: false,
+    tweetId: apiResult.tweetId,
+    postedAt: apiResult.postedAt,
+    draftId: draft.draft_id,
+    ideaId: draft.idea_id,
+    backupPath,
+    estimatedCostUsd: apiResult.estimatedCostUsd,
+  };
+}
+
 module.exports = {
   formatLocalTimestamp,
   appendDryRunPreview,
   publish,
+  publishApprovedDraft,
 };

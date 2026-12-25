@@ -6,8 +6,10 @@ const crypto = require('node:crypto');
 
 const DEFAULT_SETTINGS = {
   dry_run: true,
+  auto_publish: false,
   require_manual_approval: true,
   emergency_stop: false,
+  estimated_cost_per_post_usd: 0.015,
   allow_urls: false,
   max_weighted_chars: 280,
   similarity_threshold: 0.72,
@@ -444,6 +446,7 @@ function addIdeaToStore(ideasPath, params, settings = DEFAULT_SETTINGS, options 
     facts: Array.isArray(params.facts) ? params.facts : [],
     sources: Array.isArray(params.sources) ? params.sources : [],
     new_evidence: Array.isArray(params.new_evidence) ? params.new_evidence : [],
+    media: Array.isArray(params.media) ? params.media : [],
     allow_recycle: params.allow_recycle !== false,
     max_recycles: Number.isFinite(params.max_recycles)
       ? params.max_recycles

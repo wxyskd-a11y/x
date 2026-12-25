@@ -17,8 +17,10 @@ const {
 const { selectNextIdeaDetailed } = require('./selector');
 const { rewriteIdea, VALID_PROVIDERS } = require('./rewriter');
 const { applyGuardrails } = require('./guardrails');
-const { publish } = require('./publisher');
+const { publish, publishApprovedDraft } = require('./publisher');
 const { CodexError, checkCodexEnvironment } = require('./codex');
+const { sendCandidateNotification } = require('./notify');
+const { verifyXCredentials, isXCircuitOpen, checkBudgetAndLimits } = require('./x_api');
 const {
   listDrafts,
   getActiveDrafts,
@@ -68,6 +70,8 @@ function parseArgs(argv) {
     reviewAction: null,
     reviewDraftId: null,
     reviewValue: null,
+    publishDraftId: null,
+    notify: false,
     ideasPath: path.join(ROOT_DIR, 'data', 'ideas.json'),
     sandboxDir: path.join(ROOT_DIR, 'data', 'sandbox'),
     draftsDir: path.join(ROOT_DIR, 'data', 'drafts'),
@@ -115,6 +119,29 @@ function parseArgs(argv) {
         throw new Error('参数冲突：不能同时指定多个主操作模式');
       }
       args.mode = 'check-codex';
+    } else if (token === '--check-x') {
+      if (args.mode !== 'run') {
+        throw new Error('参数冲突：不能同时指定多个主操作模式');
+      }
+      args.mode = 'check-x';
+    } else if (token === '--prepare' || token === '--generate-draft') {
+      if (args.mode !== 'run') {
+        throw new Error('参数冲突：不能同时指定多个主操作模式');
+      }
+      args.mode = 'prepare';
+      args.notify = true;
+    } else if (token === '--publish-approved') {
+      if (args.mode !== 'run') {
+        throw new Error('参数冲突：不能同时指定多个主操作模式');
+      }
+      args.mode = 'publish-approved';
+      args.publishDraftId = argv[i + 1];
+      if (!args.publishDraftId || args.publishDraftId.startsWith('--')) {
+        throw new Error('--publish-approved 需要指定已批准的 draft_id');
+      }
+      i += 1;
+    } else if (token === '--notify') {
+      args.notify = true;
     } else if (token === '--sandbox') {
       args.sandbox = true;
     } else if (token === '--confirm') {
@@ -248,6 +275,10 @@ function printHelp() {
       '  node src/run.js --dry-run --provider codex      # 使用官方 Codex CLI（只读沙盒、ChatGPT 订阅额度）',
       '  node src/run.js --dry-run --provider openai-compatible # 切换到 OpenAI 兼容 API',
       '  node src/run.js --check-codex                   # 检查本机 Codex CLI 安装与登录状态',
+      '  node src/run.js --prepare [--mock-llm]          # 生成正式三版候选并推送给你挑选（绝不自动发帖）',
+      '  node src/run.js --publish-approved <id>         # 发布前预检已批准草稿（加 --confirm 才真实发帖）',
+      '  node src/run.js --check-x                       # 检查 X API v2 鉴权、熔断与预算状态',
+      '  node src/studio.js                              # 启动本地 127.0.0.1 随手记 & 可视化审稿工作台',
       '  node src/run.js --review                        # 列出正式与沙盒候选草稿',
       '  node src/run.js --review --select <draft_id> <original|banter|technical>',
       '  node src/run.js --review --edit <draft_id> "修改后的正文"',
@@ -674,6 +705,151 @@ function handleMigrateCommand(args) {
   }
 }
 
+async function prepareFormalDraft(options = {}) {
+  const envPath = options.envPath || path.join(ROOT_DIR, '.env');
+  loadDotEnv(envPath);
+
+  const settingsPath = options.settingsPath || path.join(ROOT_DIR, 'config', 'settings.json');
+  const formalIdeasPath = options.ideasPath || path.join(ROOT_DIR, 'data', 'ideas.json');
+  const configDir = options.configDir || path.join(ROOT_DIR, 'config');
+  const promptsDir = options.promptsDir || path.join(configDir, 'prompts');
+  const draftsDir = options.draftsDir || path.join(path.dirname(formalIdeasPath), 'drafts');
+  const analyticsDir = options.analyticsDir || path.join(path.dirname(formalIdeasPath), 'analytics');
+  const previewPath = options.previewPath || path.join(ROOT_DIR, 'logs', 'dry_run_preview.md');
+  const errorLogPath = options.errorLogPath || path.join(ROOT_DIR, 'logs', 'errors.log');
+  const lockPath = options.lockPath || path.join(ROOT_DIR, 'logs', 'prepare_formal.lock');
+
+  const settings = loadSettings(settingsPath);
+  const effectiveNow = options.now instanceof Date ? options.now : new Date();
+
+  return withFileLock(
+    lockPath,
+    async () => {
+      // 仅只读 formalIdeasPath，绝不修改正式历史，绝不自动发帖！
+      const ideas = loadIdeas(formalIdeasPath);
+      const activeDraftIds = getActiveDraftIdeaIds(draftsDir, ideas);
+
+      const { selection, skipReason, message } = selectNextIdeaDetailed(
+        ideas,
+        settings,
+        effectiveNow,
+        { activeDraftIdeaIds: activeDraftIds }
+      );
+
+      if (!selection) {
+        return { status: 'skipped', reason: skipReason, message };
+      }
+
+      const activeInsights = Array.isArray(options.activeInsights)
+        ? options.activeInsights
+        : loadActiveInsightsSafe({
+            insightsPath: options.insightsPath || path.join(analyticsDir, 'insights.json'),
+            scope: selection.idea.category || '未分类',
+            now: effectiveNow,
+          });
+
+      let draftResult;
+      try {
+        draftResult = await rewriteIdea(selection, {
+          mockLlm: options.mockLlm === true,
+          provider: options.provider || null,
+          settings,
+          promptsDir,
+          configDir,
+          schemasDir: options.schemasDir || path.join(configDir, 'schemas'),
+          examplesPath: options.examplesPath || path.join(configDir, 'writing_examples.json'),
+          activeInsights,
+          codexExec: options.codexExec,
+          codexConfig: options.codexConfig,
+          circuitPath: options.circuitPath,
+          lockDir: options.lockDir,
+          now: effectiveNow,
+        });
+      } catch (err) {
+        if (err instanceof CodexError || (err && String(err.code || '').startsWith('CODEX_'))) {
+          appendErrorLog(errorLogPath, `Prepare Codex 熔断（${err.code}）：${err.message}`, {
+            ideaId: selection.idea.id,
+          });
+          return { status: 'error', reason: err.code, error: err.message };
+        }
+        throw err;
+      }
+
+      if (draftResult.needsMaterial) {
+        return {
+          status: 'needs_material',
+          reason: 'needs_material',
+          message: (draftResult.reviewNotes && draftResult.reviewNotes[0]) || '素材不足，跳过',
+          selection,
+        };
+      }
+
+      const activeDrafts = getActiveDrafts(draftsDir);
+      const evaluatedCandidates = (draftResult.candidates || []).map((cand) => ({
+        ...cand,
+        guardResult: applyGuardrails(cand.text, {
+          history: selection.idea.history,
+          activeDrafts,
+          settings,
+          bannedPhrases: options.bannedPhrases,
+        }),
+      }));
+      const passed = evaluatedCandidates.filter((c) => c.guardResult.ok);
+      if (passed.length === 0) {
+        const reason = evaluatedCandidates[0] ? evaluatedCandidates[0].guardResult.reason : 'empty_text';
+        appendErrorLog(errorLogPath, `正式候选风控拦截：${reason}`, { ideaId: selection.idea.id });
+        return { status: 'blocked', reason, selection, candidates: evaluatedCandidates };
+      }
+
+      const primary = passed[0];
+      const { draft, deduplicated } = createDraft(draftsDir, {
+        selection,
+        candidates: evaluatedCandidates,
+        selectedCandidate: primary,
+        reviewNotes: draftResult.reviewNotes || [],
+        incrementalSummary: draftResult.incrementalSummary || '',
+        appliedInsightIds: draftResult.appliedInsightIds || [],
+        isSandbox: false,
+        provider: draftResult.provider || 'codex-cli',
+        now: effectiveNow,
+      });
+
+      // 同步写入预览与候选推送（推给作者选稿，不发帖！）
+      await publish({
+        text: primary.guardResult.text,
+        selection,
+        settings: { ...settings, dry_run: true },
+        previewPath,
+        now: effectiveNow,
+        weightedLength: primary.guardResult.weightedLength,
+        provider: draftResult.provider || 'codex-cli',
+        draftId: draft.draft_id,
+        isSandbox: false,
+        candidates: evaluatedCandidates,
+        reviewNotes: draftResult.reviewNotes || [],
+        incrementalSummary: draftResult.incrementalSummary || '',
+        appliedInsightIds: draftResult.appliedInsightIds || [],
+      });
+
+      const notifyResult = await sendCandidateNotification(draft, {
+        inboxPath: options.inboxPath,
+        disableNetwork: options.disableNotifyNetwork === true,
+        fetchFn: options.notifyFetchFn,
+      });
+
+      return {
+        status: 'prepared',
+        deduplicated,
+        selection,
+        draft,
+        candidates: evaluatedCandidates,
+        notifyResult,
+      };
+    },
+    { taskKey: 'prepare_formal_draft' }
+  );
+}
+
 async function main() {
   let args;
   try {
@@ -717,6 +893,86 @@ async function main() {
         }
       }
       process.exit(status.installed && status.loggedIn ? 0 : 1);
+    }
+
+    if (args.mode === 'check-x') {
+      loadDotEnv(path.join(ROOT_DIR, '.env'));
+      const settings = loadSettings(args.settingsPath);
+      const circuit = isXCircuitOpen();
+      const budget = checkBudgetAndLimits(undefined, settings);
+      console.log('[X-Auto-Echo] X API v2 状态与预算检查：');
+      console.log(`  熔断状态: ${circuit.open ? `生效中（剩余约 ${circuit.remainingMinutes} 分钟）` : '正常'}`);
+      console.log(`  今日发帖 / 预算: ${budget.stats.dayPosts}/${settings.daily_post_limit} 条 | 今日估耗 $${budget.stats.daySpend.toFixed(3)} / $${settings.daily_api_budget_usd}`);
+      try {
+        const res = await verifyXCredentials();
+        console.log(`  OAuth 2.0 鉴权: 正常（@${res.user && res.user.username ? res.user.username : 'unknown'}）`);
+      } catch (err) {
+        console.log(`  OAuth 2.0 鉴权: 未就绪（${err.message}）`);
+        process.exit(1);
+      }
+      return;
+    }
+
+    if (args.mode === 'prepare') {
+      const res = await prepareFormalDraft(args);
+      if (res.status === 'skipped' || res.status === 'needs_material') {
+        console.log(`[X-Auto-Echo] 本次未生成新候选：${res.message}`);
+        return;
+      }
+      if (res.status !== 'prepared') {
+        console.error(`[X-Auto-Echo] 生成候选失败：${res.error || res.reason}`);
+        process.exit(1);
+      }
+      console.log(
+        [
+          '[X-Auto-Echo] 已生成正式三版候选并推送给你挑选（绝不自动发帖）',
+          `  正式草稿 ID: ${res.draft.draft_id}（观点 ${res.selection.idea.id} / ${res.selection.mode}）`,
+          `  待选摘要文件: logs/latest_candidates.md`,
+          '  👉 打开本地工作台选稿：node src/studio.js（或双击桌面的“X-Auto-Echo 随手记”）',
+          `  👉 批准后手动发布：node src/run.js --publish-approved ${res.draft.draft_id} --confirm`,
+        ].join('\n')
+      );
+      return;
+    }
+
+    if (args.mode === 'publish-approved') {
+      loadDotEnv(path.join(ROOT_DIR, '.env'));
+      const settings = loadSettings(args.settingsPath);
+      const res = await publishApprovedDraft({
+        draftId: args.publishDraftId,
+        draftsDir: args.draftsDir,
+        ideasPath: args.ideasPath,
+        analyticsDir: args.analyticsDir,
+        settings,
+        confirm: args.confirm,
+      });
+      if (!res.ok) {
+        console.error(`[X-Auto-Echo] 发布拦截（${res.reason}）：${res.error}`);
+        process.exit(1);
+      }
+      if (res.preflightOnly) {
+        console.log(
+          [
+            '[X-Auto-Echo] 发布前安全预检通过（尚未发帖；确认真实发布请追加 --confirm）',
+            `  草稿 ID: ${res.draftId}（观点 ${res.ideaId}）`,
+            `  批准哈希: ${res.approvedTextHash.slice(0, 16)}...（校验一致）`,
+            `  加权字数: ${res.weightedLength} / ${settings.max_weighted_chars}`,
+            `  预估单帖费用: $${res.estimatedCostUsd.toFixed(3)}`,
+            '  --- 正文 ---',
+            res.text,
+          ].join('\n')
+        );
+        return;
+      }
+      console.log(
+        [
+          '[X-Auto-Echo] 已批准稿件发布成功！',
+          `  Tweet ID: ${res.tweetId}`,
+          `  草稿 ID: ${res.draftId} -> status=recorded`,
+          `  观点历史已原子写回并登记分析库`,
+        ].join('\n')
+      );
+      return;
     }
 
     const result = await runPipeline(args);
@@ -774,4 +1030,5 @@ if (require.main === module) {
 module.exports = {
   parseArgs,
   runPipeline,
+  prepareFormalDraft,
 };

@@ -18,6 +18,7 @@ const {
 const { listDrafts, markDraftRecorded } = require('./review');
 const { loadInsights, upsertProposedInsights } = require('./insights');
 const { execCodex } = require('./codex');
+const { fetchTweetMetrics } = require('./x_api');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const ANALYTICS_VERSION = 'm0.2.0';
@@ -1950,6 +1951,58 @@ async function generateReportsWithCodex(options = {}) {
   };
 }
 
+async function syncMetricsFromX(options = {}) {
+  const analyticsDir = options.analyticsDir || path.join(ROOT_DIR, 'data', 'analytics');
+  const postsPath = path.join(analyticsDir, 'posts.json');
+  const snapshotsPath = path.join(analyticsDir, 'snapshots.json');
+
+  const existingPosts = fs.existsSync(postsPath) ? readJson(postsPath) : [];
+  const existingSnapshots = fs.existsSync(snapshotsPath) ? readJson(snapshotsPath) : [];
+
+  const targetIds =
+    Array.isArray(options.tweetIds) && options.tweetIds.length > 0
+      ? options.tweetIds
+      : existingPosts
+          .filter((p) => p && !p.is_sandbox && !p.deleted && /^\d{5,}$/.test(String(p.tweet_id)))
+          .map((p) => String(p.tweet_id));
+
+  if (targetIds.length === 0) {
+    return { ok: true, synced: 0, metricScope: 'none', message: '暂无可采样的正式推文 ID' };
+  }
+
+  const fetched = await fetchTweetMetrics(targetIds, options);
+  const snapMap = new Map(existingSnapshots.map((s) => [snapshotKey(s.tweet_id, s.captured_at), s]));
+  let added = 0;
+
+  for (const item of fetched.snapshots) {
+    if (item.metrics.impressions === null) {
+      continue;
+    }
+    const key = snapshotKey(item.tweet_id, item.captured_at);
+    if (!snapMap.has(key)) {
+      snapMap.set(key, {
+        tweet_id: item.tweet_id,
+        captured_at: item.captured_at,
+        metric_basis: 'impressions',
+        metrics: item.metrics,
+      });
+      added += 1;
+    }
+  }
+
+  if (added > 0) {
+    fs.mkdirSync(analyticsDir, { recursive: true });
+    saveJsonAtomic(snapshotsPath, Array.from(snapMap.values()));
+  }
+
+  return {
+    ok: true,
+    synced: added,
+    fetchedCount: fetched.snapshots.length,
+    metricScope: fetched.metricScope,
+  };
+}
+
 function generateReports(options = {}) {
   const isSandbox = options.sandbox === true;
   const data = buildAnalyticsReportData(options);
@@ -2001,6 +2054,7 @@ function parseAnalyticsArgs(argv) {
     sandbox: false,
     confirm: false,
     withCodex: false,
+    ids: null,
     asOf: null,
     analyticsDir: null,
     reportsDir: null,
@@ -2021,6 +2075,12 @@ function parseAnalyticsArgs(argv) {
       args.confirm = true;
     } else if (token === '--with-codex') {
       args.withCodex = true;
+    } else if (token === '--ids') {
+      args.ids = String(argv[i + 1] || '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+      i += 1;
     } else if (token === '--as-of') {
       args.asOf = argv[i + 1];
       i += 1;
@@ -2060,6 +2120,7 @@ async function main() {
         '  node src/analytics.js import <csv|json> --sandbox',
         '  node src/analytics.js import <csv|json> [--confirm]',
         '  node src/analytics.js report [--sandbox] [--as-of 2026-12-25T12:00:00+08:00] [--with-codex]',
+        '  node src/analytics.js sync-x [--ids id1,id2]    # 按 X API 权限自动采样正式推文指标',
       ].join('\n')
     );
     return;
@@ -2132,6 +2193,19 @@ async function main() {
       return;
     }
 
+    if (args.cmd === 'sync-x') {
+      const { loadDotEnv } = require('./store');
+      loadDotEnv(path.join(ROOT_DIR, '.env'));
+      const res = await syncMetricsFromX({
+        analyticsDir: args.analyticsDir,
+        tweetIds: args.ids,
+      });
+      console.log(
+        `[Analytics] X 指标采样完成：拉取 ${res.fetchedCount || 0} 条，新增快照 ${res.synced} 条（权限口径=${res.metricScope}）`
+      );
+      return;
+    }
+
     throw new Error(`未知子命令：${args.cmd}`);
   } catch (err) {
     console.error(`[Analytics] 执行失败：${err.message}`);
@@ -2158,6 +2232,7 @@ module.exports = {
   renderMarkdownReport,
   renderDashboardHtml,
   analyzeReportWithCodex,
+  syncMetricsFromX,
   generateReports,
   generateReportsWithCodex,
   escapeHtml,
