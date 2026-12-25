@@ -734,6 +734,21 @@ test('爆款分析：填 X 帖子链接自动拉取 -> Gemini 拆解 -> 自动�
         }),
       };
     }
+    if (String(url).startsWith('https://api.fxtwitter.com/')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          tweet: {
+            text: '本来想写个工具省时间，结果折腾了三天配置，最后发现手写只要十分钟🙃',
+            views: 82000,
+            likes: 1900,
+            bookmarks: 1100,
+            retweets: 320,
+          },
+        }),
+      };
+    }
     if (String(url).includes('generativelanguage.googleapis.com')) {
       geminiViralCalled = true;
       return {

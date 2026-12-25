@@ -22,7 +22,7 @@ function parseTweetUrl(rawUrl) {
   const s = String(rawUrl || '').trim();
   if (!s) return null;
   const match = s.match(
-    /^https?:\/\/(?:(?:www|mobile)\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]{1,30}|i\/web)\/status(?:es)?\/(\d{5,})(?:[/?#].*)?$/i
+    /https?:\/\/(?:(?:www|mobile)\.)?(?:x\.com|twitter\.com|fxtwitter\.com|vxtwitter\.com|fixupx\.com)\/([A-Za-z0-9_]{1,30}|i\/web)\/status(?:es)?\/(\d+)(?:[/?#][^\s]*)?/i
   );
   if (!match) return null;
   const handle = match[1];
@@ -90,35 +90,70 @@ async function fetchTweetByUrl(rawUrl, options = {}) {
 
   // 优先级 2：X 官方公开 oEmbed 接口（免登录、官方支持）
   const oembedUrl = `https://publish.twitter.com/oembed?url=${encodeURIComponent(parsed.normalizedUrl)}&omit_script=true`;
-  let resp;
+  let extractedText = '';
+  let authorName = null;
+  let metrics = {};
+  let via = 'twitter_oembed';
+
   try {
-    resp = await fetchFn(oembedUrl, {
+    const resp = await fetchFn(oembedUrl, {
       method: 'GET',
       headers: { Accept: 'application/json' },
     });
-  } catch (err) {
-    throw new Error(`无法连接 X 官方 oEmbed 拉取该链接（${err.message}），请直接复制帖子正文粘贴进来`);
+    if (resp.ok) {
+      const data = await resp.json();
+      extractedText = extractTextFromOembedHtml(data && data.html);
+      authorName = data && data.author_name ? data.author_name : null;
+    }
+  } catch (_) {
+    // 继续尝试公开 embed 元数据回退
   }
 
-  if (!resp.ok) {
-    throw new Error(`该帖子链接无法通过官方公开接口读取（HTTP ${resp.status}，可能为私密/已删或需登录），请直接粘贴帖子正文`);
+  // 优先级 3：公开 FxTwitter Embed JSON（补充点赞/收藏/转发/浏览量，或在 oEmbed 失败时兜底）
+  if (!options.disableFxFallback && (!extractedText || Object.keys(metrics).length === 0)) {
+    try {
+      const fxUrl = `https://api.fxtwitter.com/${encodeURIComponent(parsed.handle)}/status/${encodeURIComponent(parsed.tweetId)}`;
+      const fxResp = await fetchFn(fxUrl, {
+        method: 'GET',
+        headers: { Accept: 'application/json', 'User-Agent': 'X-Auto-Echo/1.0' },
+      });
+      if (fxResp.ok) {
+        const fxData = await fxResp.json();
+        const tw = fxData && fxData.tweet;
+        if (tw) {
+          if (!extractedText && tw.text) {
+            extractedText = String(tw.text).trim();
+            via = 'fxtwitter_embed';
+          }
+          if (!authorName && tw.author && tw.author.name) {
+            authorName = tw.author.name;
+          }
+          metrics = {
+            impressions: Number.isFinite(tw.views) ? tw.views : null,
+            likes: Number.isFinite(tw.likes) ? tw.likes : null,
+            bookmarks: Number.isFinite(tw.bookmarks) ? tw.bookmarks : null,
+            reposts: Number.isFinite(tw.retweets) ? tw.retweets : null,
+          };
+        }
+      }
+    } catch (_) {
+      // Ignore fallback error
+    }
   }
 
-  const data = await resp.json();
-  const extractedText = extractTextFromOembedHtml(data && data.html);
   if (!extractedText) {
-    throw new Error('已读取链接但未能提取出正文（可能为纯图/视频帖），请顺手补充几句正文描述');
+    throw new Error('该帖子链接暂时无法自动提取正文（可能为私密/已删/纯图帖或网络受限），请直接复制帖子正文贴到下方文本框');
   }
 
   return {
     ok: true,
-    via: 'twitter_oembed',
+    via,
     tweet_id: parsed.tweetId,
     source_url: parsed.normalizedUrl,
     author_handle: parsed.handle,
-    author_name: data.author_name || null,
+    author_name: authorName,
     text: extractedText,
-    metrics: {},
+    metrics,
   };
 }
 

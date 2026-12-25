@@ -228,11 +228,18 @@ function verifySessionToken(token, secret) {
 function getLocalLanIPv4Addresses() {
   const interfaces = os.networkInterfaces();
   const addrs = [];
-  for (const list of Object.values(interfaces)) {
+  for (const [name, list] of Object.entries(interfaces)) {
+    // 跳过常见代理 TUN/虚拟网卡（如 Meta/Mihomo/Clash/vEthernet）
+    if (/^(mihomo|clash|meta|sing-box|utun|tun|wintun|vethernet|wsl|docker|vbox|vmware)/i.test(name)) {
+      continue;
+    }
     for (const info of list || []) {
-      if (info && info.family === 'IPv4' && !info.internal) {
-        addrs.push(info.address);
+      if (!info || info.family !== 'IPv4' || info.internal) continue;
+      // 跳过 198.18.0.0/15 Fake-IP 段和 169.254.x.x APIPA 段
+      if (/^198\.1[89]\./.test(info.address) || /^169\.254\./.test(info.address)) {
+        continue;
       }
+      addrs.push(info.address);
     }
   }
   return addrs;
