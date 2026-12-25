@@ -59,9 +59,10 @@
     <!-- 手机访问地址弹层 -->
     <div class="modal-backdrop" id="lanModal" hidden>
       <div class="modal-card">
-        <h3>📱 手机同一 Wi-Fi 访问</h3>
-        <p class="muted">手机和电脑连同一 Wi-Fi 后，直接打开下面任一地址，输入你设置的账号密码登录一次即可记住 30 天（推荐点“添加到主屏幕”当 App 用）：</p>
+        <h3>📱 手机局域网 &amp; 外网安全访问</h3>
+        <p class="muted">直接打开下面地址，输入账号密码登录一次即可记住 30 天（外网模式自带防爆破限流与 HTTPS 加密）：</p>
         <div id="lanLinksBox" class="lan-links"></div>
+        <div class="muted" style="font-size:12px;">💡 想离开 Wi-Fi 在外用 5G 访问？双击桌面的 <code>X-Auto-Echo 外网手机访问</code>（支持 Cloudflare Tunnel / Tailscale）。</div>
         <div class="row end">
           <button class="btn sec" id="btnLanClose">关闭</button>
         </div>
@@ -221,6 +222,10 @@
             <h3>🧠 已拆解的爆款经验库</h3>
           </div>
           <div id="viralStudiesBox" class="muted">加载中...</div>
+        </div>
+
+        <div id="m3Container">
+          <div class="card muted">加载 M3 跨周期与选题洞察中...</div>
         </div>
 
         <div id="analyticsContainer">

@@ -22,6 +22,9 @@ const { reviewDraftWithGemini } = require('../src/gemini_reviewer');
 const { parseTweetUrl } = require('../src/viral_analyzer');
 const { getActiveInsights } = require('../src/insights');
 const { rewriteIdea } = require('../src/rewriter');
+const { buildM3Intelligence } = require('../src/m3_intelligence');
+const { extractTryCloudflareUrl } = require('../src/remote');
+const { importMetricsFile } = require('../src/analytics');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 
@@ -786,6 +789,123 @@ test('爆款分析：填 X 帖子链接自动拉取 -> Gemini 拆解 -> 自动�
   } finally {
     if (prevGemKey === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevGemKey;
+    await new Promise((resolve) => server.close(resolve));
+    cleanupTempDir(dir);
+  }
+});
+
+// 7. 公网安全加固（禁外网抢注 setup + 5次错密码 429 限流 + HTTPS Secure Cookie）& M3 智能数据分析
+test('公网安全与 M3 深度分析：禁远程初始化/429防爆破/Secure Cookie + 跨周期验证/风格画像/选题建议', async () => {
+  const dir = createTempDir();
+  const ideasPath = path.join(dir, 'ideas.json');
+  const draftsDir = path.join(dir, 'drafts');
+  const analyticsDir = path.join(dir, 'analytics');
+  const authPath = path.join(dir, 'studio_auth.json');
+
+  fs.copyFileSync(path.join(ROOT_DIR, 'data', 'ideas.json'), ideasPath);
+  importMetricsFile(path.join(ROOT_DIR, 'tests', 'fixtures', 'metrics.csv'), {
+    sandbox: false,
+    confirm: true,
+    analyticsDir,
+    ideasPath: path.join(dir, 'unused_ideas.json'),
+  });
+
+  // 制造几条正式选稿记录供 M3 风格偏好分析
+  const { draft: d1 } = createDraft(draftsDir, {
+    selection: { idea: loadIdeas(ideasPath)[0], mode: 'new', round: 1, angle: '吐槽' },
+    candidates: [
+      { variant: 'banter', label: '吐槽', text: '吐槽测试1', guardResult: { ok: true, text: '吐槽测试1', weightedLength: 10 } },
+    ],
+    isSandbox: false,
+  });
+  editDraft(draftsDir, d1.draft_id, '作者手改过的吐槽测试1');
+  approveDraft(draftsDir, d1.draft_id);
+
+  assert.strictEqual(
+    extractTryCloudflareUrl('INFO | https://echo-demo-123.trycloudflare.com | ready'),
+    'https://echo-demo-123.trycloudflare.com'
+  );
+
+  const server = createStudioServer({
+    ideasPath,
+    draftsDir,
+    analyticsDir,
+    mediaDir: path.join(dir, 'media'),
+    authPath,
+    lan: true,
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // 1. 禁止来自 Cloudflare/代理头的外网首次抢注 /api/auth/setup
+    const remoteSetup = await httpJsonRequest(
+      port,
+      'POST',
+      '/api/auth/setup',
+      { username: 'attacker', password: 'evilpassword' },
+      { 'CF-Connecting-IP': '203.0.113.9' }
+    );
+    assert.strictEqual(remoteSetup.status, 403, '外网请求绝不能触发首次账号初始化');
+    assert.strictEqual(remoteSetup.headers['x-frame-options'], 'DENY');
+    assert.strictEqual(remoteSetup.headers['x-robots-tag'], 'noindex, nofollow');
+
+    // 2. 本机完成初始化
+    const localSetup = await httpJsonRequest(port, 'POST', '/api/auth/setup', {
+      username: 'echo',
+      password: 'correct_pass_99',
+    });
+    assert.strictEqual(localSetup.status, 200);
+
+    // 3. 模拟某外网 IP 连续 5 次输错密码 -> 第 6 次触发 429 防爆破限流
+    for (let i = 0; i < 5; i += 1) {
+      const bad = await httpJsonRequest(
+        port,
+        'POST',
+        '/api/auth/login',
+        { username: 'echo', password: `wrong_${i}` },
+        { 'CF-Connecting-IP': '198.51.100.77' }
+      );
+      assert.strictEqual(bad.status, 401);
+    }
+    const throttled = await httpJsonRequest(
+      port,
+      'POST',
+      '/api/auth/login',
+      { username: 'echo', password: 'correct_pass_99' },
+      { 'CF-Connecting-IP': '198.51.100.77' }
+    );
+    assert.strictEqual(throttled.status, 429, '连续失败 5 次后必须触发 429 限流');
+
+    // 4. 正常 IP 经 HTTPS 代理登录自动带 Secure Cookie
+    const httpsLogin = await httpJsonRequest(
+      port,
+      'POST',
+      '/api/auth/login',
+      { username: 'echo', password: 'correct_pass_99' },
+      { 'CF-Connecting-IP': '198.51.100.88', 'X-Forwarded-Proto': 'https' }
+    );
+    assert.strictEqual(httpsLogin.status, 200);
+    const cookieStr = (httpsLogin.headers['set-cookie'] || [])[0] || '';
+    assert.ok(cookieStr.includes('Secure') && cookieStr.includes('HttpOnly'));
+    const cookieHeader = cookieStr.split(';')[0];
+
+    // 5. 测试 /api/analytics/m3 端点与本地 M3 引擎输出
+    const m3Api = await httpJsonRequest(port, 'GET', '/api/analytics/m3', null, { Cookie: cookieHeader });
+    assert.strictEqual(m3Api.status, 200);
+    assert.ok(m3Api.body.m3.style_profile.preferred_variant === 'banter');
+    assert.strictEqual(m3Api.body.m3.style_profile.hand_edit_rate, 1);
+
+    const m3Direct = buildM3Intelligence({
+      analyticsDir,
+      ideasPath,
+      draftsDir,
+      asOf: '2026-12-25T12:00:00+08:00',
+    });
+    assert.ok(m3Direct.cross_period.by_category.length > 0, '应输出跨周期分类验证');
+    assert.ok(m3Direct.topic_recommendations.recommended_queue.length >= 2, '应输出下周优先选题队列');
+    assert.ok(m3Direct.topic_recommendations.experiment_proposal.primary_metric === 'bookmarks_per_1000');
+  } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanupTempDir(dir);
   }

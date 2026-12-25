@@ -31,6 +31,12 @@ $shortcuts += @(
     Desc = '启动账号密码登录局域网模式，手机同一 Wi-Fi 可直接访问'
   },
   @{
+    Name = 'X-Auto-Echo 外网手机访问.lnk'
+    Target = Join-Path $repoRoot 'X-Auto-Echo-外网手机访问.cmd'
+    Icon = if (Test-Path $icoPath) { "$icoPath,0" } else { '' }
+    Desc = '启动 Cloudflare Tunnel / Tailscale 安全外网访问，手机 5G 也能登录工作台'
+  },
+  @{
     Name = 'X-Auto-Echo 快速记一条.lnk'
     Target = Join-Path $repoRoot '快速记一条.cmd'
     Icon = if (Test-Path $icoPath) { "$icoPath,0" } else { '' }

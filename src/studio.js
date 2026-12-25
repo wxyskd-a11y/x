@@ -36,12 +36,23 @@ const {
   analyzeViralPost,
   analyzeOwnHighTrafficPosts,
 } = require('./viral_analyzer');
+const { buildM3Intelligence } = require('./m3_intelligence');
+const { DEFAULT_REMOTE_STATE_PATH } = require('./remote');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DEFAULT_AUTH_PATH = path.join(ROOT_DIR, 'data', 'studio_auth.json');
 const SESSION_COOKIE_NAME = 'echo_session';
 const SESSION_TTL_SECONDS = 30 * 24 * 3600; // 30 天免重复登录
+const LOGIN_RATE_MAX = 5;
+const LOGIN_RATE_WINDOW_MS = 15 * 60 * 1000;
+
+const SECURITY_HEADERS = {
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'no-referrer',
+  'X-Robots-Tag': 'noindex, nofollow',
+};
 
 const ALLOWED_MEDIA_EXTS = new Set([
   '.png', '.jpg', '.jpeg', '.webp', '.gif', '.mp4', '.mov',
@@ -67,11 +78,32 @@ const MAX_BODY_BYTES = 28 * 1024 * 1024;
 function sendJson(res, statusCode, payload, extraHeaders = {}) {
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
+    ...SECURITY_HEADERS,
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store',
     ...extraHeaders,
   });
   res.end(body);
+}
+
+function getClientIp(req) {
+  const cfIp = req.headers['cf-connecting-ip'];
+  if (cfIp) return String(cfIp).trim();
+  const xff = req.headers['x-forwarded-for'];
+  if (xff) return String(xff).split(',')[0].trim();
+  return (req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function isLoopbackClient(req) {
+  if (req.headers['cf-connecting-ip'] || req.headers['x-forwarded-for']) {
+    return false;
+  }
+  const addr = String((req.socket && req.socket.remoteAddress) || '');
+  return addr === '127.0.0.1' || addr === '::1' || addr === '::ffff:127.0.0.1';
+}
+
+function isHttpsRequest(req) {
+  return String(req.headers['x-forwarded-proto'] || '').toLowerCase() === 'https';
 }
 
 function readJsonBody(req) {
@@ -248,6 +280,7 @@ function serveStaticFile(res, baseDir, relativeName) {
   const ext = path.extname(resolved).toLowerCase();
   const contentType = MIME_TYPES[ext] || 'application/octet-stream';
   res.writeHead(200, {
+    ...SECURITY_HEADERS,
     'Content-Type': contentType,
     'Cache-Control': ext === '.html' ? 'no-cache' : 'public, max-age=300',
   });
@@ -272,6 +305,45 @@ function createStudioServer(options = {}) {
   const lanEnabled = options.lan === true;
   const authRequired = lanEnabled || options.requireAuth === true;
   const legacyAccessToken = options.accessToken ? String(options.accessToken).trim() : null;
+  const remoteStatePath = options.remoteStatePath || DEFAULT_REMOTE_STATE_PATH;
+  const loginFailuresByIp = new Map();
+
+  function checkLoginRateLimit(ip) {
+    const nowMs = Date.now();
+    const list = (loginFailuresByIp.get(ip) || []).filter((ts) => nowMs - ts < LOGIN_RATE_WINDOW_MS);
+    loginFailuresByIp.set(ip, list);
+    if (list.length >= LOGIN_RATE_MAX) {
+      const retryMins = Math.ceil((LOGIN_RATE_WINDOW_MS - (nowMs - list[0])) / 60000);
+      return { blocked: true, retryMins };
+    }
+    return { blocked: false, retryMins: 0 };
+  }
+
+  function recordLoginFailure(ip) {
+    const nowMs = Date.now();
+    const list = (loginFailuresByIp.get(ip) || []).filter((ts) => nowMs - ts < LOGIN_RATE_WINDOW_MS);
+    list.push(nowMs);
+    loginFailuresByIp.set(ip, list);
+  }
+
+  function clearLoginFailures(ip) {
+    loginFailuresByIp.delete(ip);
+  }
+
+  function readRemoteTunnelInfo() {
+    if (!remoteStatePath || !fs.existsSync(remoteStatePath)) {
+      return { enabled: false, provider: null, url: null };
+    }
+    try {
+      const parsed = readJson(remoteStatePath);
+      if (parsed && parsed.enabled && parsed.url) {
+        return { enabled: true, provider: parsed.provider || 'tunnel', url: parsed.url };
+      }
+    } catch (_) {
+      // ignore
+    }
+    return { enabled: false, provider: null, url: null };
+  }
 
   function getAuthStore() {
     return loadOrCreateAuthStore(authPath);
@@ -326,10 +398,11 @@ function createStudioServer(options = {}) {
     return { ok: false, username: null };
   }
 
-  function buildSessionCookieHeader(username) {
+  function buildSessionCookieHeader(username, req) {
     const store = getAuthStore();
     const token = signSessionToken(username, store.session_secret);
-    return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}`;
+    const securePart = req && isHttpsRequest(req) ? '; Secure' : '';
+    return `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_SECONDS}${securePart}`;
   }
 
   const server = http.createServer(async (req, res) => {
@@ -365,6 +438,13 @@ function createStudioServer(options = {}) {
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/setup') {
+        if (!isLoopbackClient(req)) {
+          sendJson(res, 403, {
+            ok: false,
+            error: '安全限制：首次创建账号仅允许在电脑本机（127.0.0.1）完成，禁止从外网或局域网远程初始化',
+          });
+          return;
+        }
         if (hasConfiguredAccount()) {
           sendJson(res, 400, { ok: false, error: '账号已初始化，请直接登录' });
           return;
@@ -393,28 +473,39 @@ function createStudioServer(options = {}) {
           res,
           200,
           { ok: true, username, message: '账号设置成功，已自动登录（30天有效）' },
-          { 'Set-Cookie': buildSessionCookieHeader(username) }
+          { 'Set-Cookie': buildSessionCookieHeader(username, req) }
         );
         return;
       }
 
       if (req.method === 'POST' && pathname === '/api/auth/login') {
         if (!hasConfiguredAccount()) {
-          sendJson(res, 400, { ok: false, error: '尚未设置账号，请先完成首次初始化' });
+          sendJson(res, 400, { ok: false, error: '尚未设置账号，请先在电脑本机完成首次初始化' });
+          return;
+        }
+        const clientIp = getClientIp(req);
+        const limit = checkLoginRateLimit(clientIp);
+        if (limit.blocked) {
+          sendJson(res, 429, {
+            ok: false,
+            error: `登录失败次数过多，已触发安全限流，请 ${limit.retryMins} 分钟后再试`,
+          });
           return;
         }
         const body = await readJsonBody(req);
         const username = String(body.username || '').trim();
         const password = String(body.password || '');
         if (!verifyAccountCredentials(username, password)) {
+          recordLoginFailure(clientIp);
           sendJson(res, 401, { ok: false, error: '账号或密码错误' });
           return;
         }
+        clearLoginFailures(clientIp);
         sendJson(
           res,
           200,
           { ok: true, username },
-          { 'Set-Cookie': buildSessionCookieHeader(username) }
+          { 'Set-Cookie': buildSessionCookieHeader(username, req) }
         );
         return;
       }
@@ -464,6 +555,7 @@ function createStudioServer(options = {}) {
         const lanUrls = lanEnabled
           ? getLocalLanIPv4Addresses().map((ip) => `http://${ip}:${port}`)
           : [];
+        const remoteInfo = readRemoteTunnelInfo();
 
         sendJson(res, 200, {
           ok: true,
@@ -473,6 +565,7 @@ function createStudioServer(options = {}) {
           authRequired,
           username: auth.username,
           lan: { enabled: lanEnabled, urls: lanUrls },
+          remote: remoteInfo,
           ideas,
           drafts,
         });
@@ -596,6 +689,19 @@ function createStudioServer(options = {}) {
           settings: loadSettings(settingsPath),
         });
         sendJson(res, 200, resMine);
+        return;
+      }
+
+      if (req.method === 'GET' && pathname === '/api/analytics/m3') {
+        const m3 = buildM3Intelligence({
+          analyticsDir,
+          sandboxAnalyticsDir,
+          ideasPath,
+          draftsDir,
+          examplesPath,
+          settings: loadSettings(settingsPath),
+        });
+        sendJson(res, 200, { ok: true, m3 });
         return;
       }
 

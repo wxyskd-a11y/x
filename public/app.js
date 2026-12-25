@@ -115,6 +115,7 @@
     });
     if (tabName === 'analytics') {
       loadViralStudies();
+      loadM3Intelligence();
       if (!appState.analytics) {
         loadAnalytics();
       }
@@ -633,6 +634,103 @@
     }
   });
 
+  // M3 深度分析：跨周期验证 + 已批准经验体检 + 个人风格偏好 + 下周选题建议
+  async function loadM3Intelligence() {
+    const box = document.getElementById('m3Container');
+    try {
+      const res = await api('GET', '/api/analytics/m3');
+      const m3 = res.m3;
+      const cp = m3.cross_period || {};
+      const sp = m3.style_profile || {};
+      const tr = m3.topic_recommendations || {};
+
+      const cpRows = (cp.by_category || [])
+        .map(
+          (r) => `<tr>
+          <td>${esc(r.label)}</td>
+          <td><span class="status-pill ${r.status === '新晋上升' || r.status === '持续有效' ? 'approved' : r.status === '衰减警惕' ? 'needs_revision' : 'pending_review'}">${esc(r.status)}</span></td>
+          <td>${r.previous.median_impressions ?? '—'} (n=${r.previous.n})</td>
+          <td>${r.recent.median_impressions ?? '—'} (n=${r.recent.n})</td>
+          <td>${r.previous.bookmarks_per_1000 ?? '—'} → ${r.recent.bookmarks_per_1000 ?? '—'}</td>
+        </tr>`
+        )
+        .join('');
+
+      const insCheckHtml = (m3.insight_reviews || []).length
+        ? m3.insight_reviews
+            .map(
+              (ir) => `<div class="insight-item">
+            <div class="draft-head" style="margin-bottom:4px;">
+              <strong>${esc(ir.id)} · ${esc(ir.scope)}</strong>
+              <span class="status-pill ${ir.recommendation === '建议继续保留' ? 'approved' : ir.recommendation === '建议复核或撤销' ? 'needs_revision' : 'pending_review'}">${esc(ir.recommendation)}</span>
+            </div>
+            <div style="font-size:13px;">${esc(ir.hypothesis)}</div>
+            <div class="muted" style="font-size:12px;margin-top:4px;">
+              批准前(n=${ir.before.n}) 曝光中位 ${ir.before.median_impressions ?? '—'} / 收藏 ${ir.before.bookmarks_per_1000 ?? '—'} →
+              批准后(n=${ir.after.n}) 曝光中位 ${ir.after.median_impressions ?? '—'} / 收藏 ${ir.after.bookmarks_per_1000 ?? '—'}
+              ${ir.tradeoff ? ` ｜ ⚠ ${esc(ir.tradeoff)}` : ''}
+            </div>
+          </div>`
+            )
+            .join('')
+        : '<div class="muted">暂无已批准经验进入跨期体检。</div>';
+
+      const styleListHtml = (sp.suggestions || [])
+        .map((s) => `<li style="margin-bottom:4px;">${esc(s)}</li>`)
+        .join('');
+
+      const topicQueueHtml = (tr.recommended_queue || []).length
+        ? tr.recommended_queue
+            .map(
+              (q, idx) => `<div class="viral-study-item">
+            <div class="idea-meta"><strong>#${idx + 1} ${esc(q.idea_id)}</strong> · ${esc(q.category)} · 推荐分 ${q.score} · 建议时段 ${esc(q.suggested_slot)}</div>
+            <div style="margin:2px 0;">${esc(q.idea_preview)}</div>
+            <div class="muted" style="font-size:12px;">推荐依据：${esc(q.reasons.join('；'))}</div>
+          </div>`
+            )
+            .join('')
+        : '<div class="muted">素材库暂无待发或已满冷却期的候选观点。</div>';
+
+      const exp = tr.experiment_proposal || {};
+
+      box.innerHTML = `
+        <div class="card">
+          <div class="card-head">
+            <h2>🧠 M3 跨周期验证 &amp; 趋势体检</h2>
+            <span class="status-pill ${m3.source === 'sandbox' ? 'pending_review' : 'approved'}">${m3.source === 'sandbox' ? '沙盒示例' : '正式数据'} · 前${cp.previous_count || 0}条 vs 近${cp.recent_count || 0}条</span>
+          </div>
+          <div class="table-scroll">
+            <table>
+              <thead><tr><th>分类</th><th>跨期结论</th><th>前期中位(n)</th><th>近期中位(n)</th><th>收藏/千曝变化</th></tr></thead>
+              <tbody>${cpRows || '<tr><td colspan="5">样本不足，需至少 4 条合格 48h 帖才做跨期对照</td></tr>'}</tbody>
+            </table>
+          </div>
+          <h3 style="margin:14px 0 8px;font-size:14.5px;">已批准经验真实效果复核</h3>
+          ${insCheckHtml}
+        </div>
+
+        <div class="card">
+          <h2>🎭 个人风格偏好画像（自动分析，绝不擅自改人设）</h2>
+          <div class="muted" style="margin-bottom:8px;">
+            正式选稿 ${sp.total_formal_drafts || 0} 份（原味 ${sp.variant_counts ? sp.variant_counts.original : 0} / 吐槽 ${sp.variant_counts ? sp.variant_counts.banter : 0} / 技术 ${sp.variant_counts ? sp.variant_counts.technical : 0}）｜ 文风样例 ${sp.approved_examples_count || 0} 条
+          </div>
+          <ul style="margin:0 0 0 18px;padding:0;font-size:13.5px;">${styleListHtml}</ul>
+        </div>
+
+        <div class="card">
+          <h2>🎯 下周优先选题与实验建议（作者保留最终决定权）</h2>
+          ${topicQueueHtml}
+          <div class="insight-item" style="margin-top:12px;">
+            <div style="font-weight:700;margin-bottom:4px;">🧪 建议单变量实验（${esc(exp.category || '开发实录')}）</div>
+            <div class="muted">变量：${esc(exp.variable)} ｜ A组：${esc(exp.arm_a)} vs B组：${esc(exp.arm_b)} ｜ 主指标：<code>${esc(exp.primary_metric)}</code>（每组 ${exp.sample_goal_per_arm || 10} 条，${exp.review_after_days || 28} 天复盘）</div>
+          </div>
+        </div>
+      `;
+    } catch (err) {
+      box.innerHTML = `<div class="card muted">加载 M3 分析失败：${esc(err.message)}</div>`;
+    }
+  }
+
   // 复盘看板与经验审批
   async function loadAnalytics() {
     const box = document.getElementById('analyticsContainer');
@@ -765,12 +863,20 @@
   document.getElementById('btnLanInfo').addEventListener('click', () => {
     const modal = document.getElementById('lanModal');
     const box = document.getElementById('lanLinksBox');
-    const urls = (appState.lanInfo && appState.lanInfo.urls) || [];
-    box.innerHTML = urls
-      .map(
-        (u) => `<div class="lan-url-row"><span>${esc(u)}</span><button type="button" class="btn sec sm" data-copy-lan="${esc(u)}">复制</button></div>`
-      )
-      .join('');
+    const items = [];
+    if (appState.remoteInfo && appState.remoteInfo.enabled && appState.remoteInfo.url) {
+      items.push({ label: `🌐 外网手机直连 (${appState.remoteInfo.provider})`, url: appState.remoteInfo.url });
+    }
+    for (const u of (appState.lanInfo && appState.lanInfo.urls) || []) {
+      items.push({ label: '📶 同一 Wi-Fi 局域网', url: u });
+    }
+    box.innerHTML = items.length
+      ? items
+          .map(
+            (it) => `<div class="lan-url-row"><div><div class="muted" style="font-size:11px;">${esc(it.label)}</div><span>${esc(it.url)}</span></div><button type="button" class="btn sec sm" data-copy-lan="${esc(it.url)}">复制</button></div>`
+          )
+          .join('')
+      : '<div class="muted">暂无可用远程或局域网地址</div>';
     modal.hidden = false;
   });
 
@@ -793,6 +899,7 @@
     await loadState();
     if (appState.activeTab === 'analytics') {
       await loadViralStudies();
+      await loadM3Intelligence();
       await loadAnalytics();
     }
     toast('已刷新');
@@ -804,12 +911,14 @@
       appState.ideas = data.ideas || [];
       appState.drafts = data.drafts || [];
       appState.lanInfo = data.lan || null;
+      appState.remoteInfo = data.remote || null;
       appState.authRequired = Boolean(data.authRequired);
       appState.username = data.username || null;
       appState.geminiConfigured = Boolean(data.geminiConfigured);
       document.getElementById('modeBadge').textContent =
         `${data.provider}${data.geminiConfigured ? ' + Gemini审稿' : ''} ｜ 只发你挑的`;
-      document.getElementById('btnLanInfo').hidden = !(data.lan && data.lan.enabled);
+      document.getElementById('btnLanInfo').hidden =
+        !(data.lan && data.lan.enabled) && !(data.remote && data.remote.enabled);
       document.getElementById('btnLogout').hidden = !data.authRequired;
       renderIdeas();
       renderDrafts();
