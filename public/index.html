@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1015" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>X-Auto-Echo 随手记 &amp; 选稿工作台</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-logo" aria-hidden="true">📻</span>
+        <div>
+          <h1>X-Auto-Echo</h1>
+          <div class="subtitle" id="modeBadge">连接本地引擎中...</div>
+        </div>
+      </div>
+
+      <nav class="desktop-nav" aria-label="主导航">
+        <button class="nav-btn active" data-tab="intake">⚡ 随手记</button>
+        <button class="nav-btn" data-tab="review">🎯 选稿审核 <span class="badge" id="navPendingDesk">0</span></button>
+        <button class="nav-btn" data-tab="ideas">📚 素材库</button>
+        <button class="nav-btn" data-tab="analytics">📊 复盘经验</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button class="icon-btn" id="btnLanInfo" title="手机访问地址" hidden>📱 手机连接</button>
+        <button class="icon-btn" id="btnRefreshAll" title="刷新数据">↻ 刷新</button>
+      </div>
+    </header>
+
+    <!-- 局域网访问口令验证弹层（仅 --lan 模式且未带 token 时展示） -->
+    <div class="modal-backdrop" id="authModal" hidden>
+      <div class="modal-card">
+        <h3>🔒 局域网访问口令</h3>
+        <p class="muted">当前工作台运行在局域网模式，请输入电脑终端显示的访问口令以保护你的素材与草稿。</p>
+        <input type="password" id="authTokenInput" placeholder="输入访问口令" autocomplete="off" />
+        <div class="row end">
+          <button class="btn primary" id="btnAuthSubmit">验证进入</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 手机访问地址弹层 -->
+    <div class="modal-backdrop" id="lanModal" hidden>
+      <div class="modal-card">
+        <h3>📱 同一 Wi-Fi 手机访问</h3>
+        <p class="muted">请确保手机和电脑连在同一个 Wi-Fi，用手机浏览器打开下面带口令的链接即可直连（可点浏览器“添加到主屏幕”当 App 用）：</p>
+        <div id="lanLinksBox" class="lan-links"></div>
+        <div class="row end">
+          <button class="btn sec" id="btnLanClose">关闭</button>
+        </div>
+      </div>
+    </div>
+
+    <main class="main-content">
+      <!-- Tab 1: 随手记放素材 -->
+      <section class="tab-panel active" id="tab-intake">
+        <div class="card">
+          <div class="card-head">
+            <h2>⚡ 扔一条新素材</h2>
+            <span class="hint-desktop">电脑端 Ctrl + Enter 秒存</span>
+          </div>
+
+          <textarea
+            id="ideaInput"
+            rows="4"
+            placeholder="随便扔一句大白话，比如：写 C 语言指针写到怀疑人生，转头让俩 AI 改 ECHO 又把代码覆盖了..."
+          ></textarea>
+
+          <div class="field-group">
+            <div class="field-label">主分类</div>
+            <div class="chips" id="catChips">
+              <button type="button" class="chip active" data-val="踩坑避雷">踩坑避雷</button>
+              <button type="button" class="chip" data-val="开发实录">开发实录</button>
+              <button type="button" class="chip" data-val="AI 工作流">AI 工作流</button>
+              <button type="button" class="chip" data-val="日常吐槽">日常吐槽</button>
+              <button type="button" class="chip" data-val="个人观点">个人观点</button>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">预期风格</div>
+            <div class="chips" id="styleChips">
+              <button type="button" class="chip active" data-val="吐槽">吐槽（毒舌）</button>
+              <button type="button" class="chip" data-val="原味">原味</button>
+              <button type="button" class="chip" data-val="技术">技术</button>
+              <label class="toggle-inline">
+                <input type="checkbox" id="draftToggle" />
+                <span>先存草稿 (draft)</span>
+              </label>
+            </div>
+          </div>
+
+          <div class="field-group">
+            <div class="field-label">原创实机截图 / 录屏（可选，自动存 <code>data/media/</code>）</div>
+            <div class="dropzone" id="dropzone" role="button" tabindex="0">
+              <span>📎 手机点这里选相册图片/录屏，电脑可直接拖拽进来</span>
+              <input type="file" id="mediaInput" accept="image/*,video/mp4,video/quicktime,.png,.jpg,.jpeg,.webp,.gif,.mp4,.mov" multiple hidden />
+            </div>
+            <div class="media-thumbs" id="attachedMedia"></div>
+          </div>
+
+          <div class="cta-bar">
+            <button type="button" class="btn primary" id="btnAdd">存入素材库</button>
+            <button type="button" class="btn good" id="btnAddAndGen">存入并让 Codex 出三版</button>
+            <button type="button" class="btn sec" id="btnGenNext">抽下一条出三版</button>
+          </div>
+        </div>
+
+        <div class="card compact">
+          <div class="card-head">
+            <h3>最新录入</h3>
+            <button type="button" class="link-btn" data-jump="ideas">查看全部 →</button>
+          </div>
+          <div id="recentIdeasBox" class="idea-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab 2: 选稿审核 -->
+      <section class="tab-panel" id="tab-review">
+        <div class="toolbar">
+          <div class="chips" id="draftFilterChips">
+            <button type="button" class="chip active" data-val="active">待处理</button>
+            <button type="button" class="chip" data-val="approved">已批准</button>
+            <button type="button" class="chip" data-val="recorded">已发布</button>
+            <button type="button" class="chip" data-val="all">全部</button>
+          </div>
+          <button type="button" class="btn good sm" id="btnGenFromReview">+ 抽一条出三版</button>
+        </div>
+        <div id="draftsContainer" class="draft-list"></div>
+      </section>
+
+      <!-- Tab 3: 素材库 -->
+      <section class="tab-panel" id="tab-ideas">
+        <div class="toolbar">
+          <input type="search" id="ideaSearch" class="search-input" placeholder="搜索观点关键词或分类..." />
+          <div class="chips" id="ideaFilterChips">
+            <button type="button" class="chip active" data-val="all">全部</button>
+            <button type="button" class="chip" data-val="pending">待发</button>
+            <button type="button" class="chip" data-val="draft">草稿</button>
+            <button type="button" class="chip" data-val="posted">已发</button>
+            <button type="button" class="chip" data-val="archived">归档</button>
+          </div>
+        </div>
+        <div id="ideasContainer" class="card idea-list"></div>
+      </section>
+
+      <!-- Tab 4: 复盘与经验 -->
+      <section class="tab-panel" id="tab-analytics">
+        <div id="analyticsContainer">
+          <div class="card muted">加载复盘数据中...</div>
+        </div>
+      </section>
+    </main>
+
+    <!-- 手机端底部原生风格导航栏 -->
+    <nav class="mobile-bottom-nav" aria-label="手机导航">
+      <button class="mnav-btn active" data-tab="intake">
+        <span class="mnav-ico">⚡</span>
+        <span>随手记</span>
+      </button>
+      <button class="mnav-btn" data-tab="review">
+        <span class="mnav-ico">🎯<em class="mbadge" id="navPendingMob" hidden>0</em></span>
+        <span>选稿</span>
+      </button>
+      <button class="mnav-btn" data-tab="ideas">
+        <span class="mnav-ico">📚</span>
+        <span>素材库</span>
+      </button>
+      <button class="mnav-btn" data-tab="analytics">
+        <span class="mnav-ico">📊</span>
+        <span>复盘</span>
+      </button>
+    </nav>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

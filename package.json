@@ -13,6 +13,7 @@
     "test:codex": "node tests/verify_codex.js",
     "test:m1": "node tests/verify_m1.js",
     "studio": "node src/studio.js --open",
+    "studio:lan": "node src/studio.js --lan --open",
     "prepare": "node src/run.js --prepare",
     "codex:check": "node src/codex.js check",
     "x:check": "node src/run.js --check-x",

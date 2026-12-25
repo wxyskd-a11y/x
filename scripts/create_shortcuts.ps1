@@ -8,7 +8,12 @@ $shortcuts = @(
   @{
     Name = 'X-Auto-Echo 随手记.lnk'
     Target = Join-Path $repoRoot 'X-Auto-Echo-随手记.cmd'
-    Desc = '启动 X-Auto-Echo 本地随手记与三版选稿工作台'
+    Desc = '启动 X-Auto-Echo 本机随手记与三版选稿工作台'
+  },
+  @{
+    Name = 'X-Auto-Echo 手机局域网访问.lnk'
+    Target = Join-Path $repoRoot 'X-Auto-Echo-手机局域网访问.cmd'
+    Desc = '启动局域网安全模式（带一次性访问口令），手机同一 Wi-Fi 可直接访问'
   },
   @{
     Name = 'X-Auto-Echo 快速记一条.lnk'

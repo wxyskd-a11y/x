@@ -93,9 +93,10 @@ node src/run.js --dry-run --provider openai-compatible
 # 每周基于真实运营数据调用 Codex 深度归因并提炼待审经验（只读沙盒，不自动生效）
 node src/analytics.js report --with-codex
 
-# 双击或命令行启动本地“随手记 & 选稿工作台”（127.0.0.1:3847，支持拖拽截图到 data/media/）
-npm run studio
-# 重新生成 Windows 桌面快捷方式
+# 双击或命令行启动桌面 + 手机双端自适应前端（支持 PWA 添加到手机主屏幕）
+npm run studio       # 仅本机 127.0.0.1:3847
+npm run studio:lan   # 同一 Wi-Fi 手机局域网安全访问（自动生成访问口令）
+# 重新生成 Windows 桌面快捷方式（随手记 / 手机局域网访问 / 快速记一条）
 powershell -ExecutionPolicy Bypass -File scripts\create_shortcuts.ps1
 
 # M1 半自动工作流（先推给你挑选，绝不自动发帖）

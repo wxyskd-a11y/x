@@ -34,21 +34,21 @@ function cleanupTempDir(dir) {
   fs.rmSync(dir, { recursive: true, force: true });
 }
 
-function httpJsonRequest(port, method, reqPath, bodyObj = null) {
+function httpJsonRequest(port, method, reqPath, bodyObj = null, extraHeaders = {}) {
   return new Promise((resolve, reject) => {
     const payload = bodyObj ? JSON.stringify(bodyObj) : null;
+    const headers = { ...extraHeaders };
+    if (payload) {
+      headers['Content-Type'] = 'application/json';
+      headers['Content-Length'] = Buffer.byteLength(payload);
+    }
     const req = http.request(
       {
         hostname: '127.0.0.1',
         port,
         path: reqPath,
         method,
-        headers: payload
-          ? {
-              'Content-Type': 'application/json',
-              'Content-Length': Buffer.byteLength(payload),
-            }
-          : {},
+        headers,
       },
       (res) => {
         let data = '';
@@ -435,12 +435,21 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
   const port = server.address().port;
 
   try {
-    // 页面可访问
+    // 页面与静态资源（桌面 + 手机 PWA 适配）可访问
     const home = await httpJsonRequest(port, 'GET', '/');
     assert.strictEqual(home.status, 200);
-    assert.ok(home.raw.includes('X-Auto-Echo 随手记'));
+    assert.ok(home.raw.includes('viewport-fit=cover'));
+    assert.ok(home.raw.includes('mobile-bottom-nav'));
+    const css = await httpJsonRequest(port, 'GET', '/styles.css');
+    assert.strictEqual(css.status, 200);
+    assert.ok(css.raw.includes('@media (max-width: 768px)'));
+    const js = await httpJsonRequest(port, 'GET', '/app.js');
+    assert.strictEqual(js.status, 200);
+    const manifest = await httpJsonRequest(port, 'GET', '/manifest.json');
+    assert.strictEqual(manifest.status, 200);
+    assert.strictEqual(manifest.body.display, 'standalone');
 
-    // 上传原创截图到 data/media/（并验证非法后缀被拒）
+    // 上传原创截图到 data/media/（并验证缩略图读取与路径穿越拦截）
     const fakePngB64 = Buffer.from('fakepngbytes').toString('base64');
     const up = await httpJsonRequest(port, 'POST', '/api/media', {
       filename: 'echo_demo.png',
@@ -450,13 +459,18 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
     assert.ok(up.body.filename.endsWith('_echo_demo.png'));
     assert.ok(fs.existsSync(path.join(mediaDir, up.body.filename)));
 
+    const thumb = await httpJsonRequest(port, 'GET', `/api/media/${encodeURIComponent(up.body.filename)}`);
+    assert.strictEqual(thumb.status, 200);
+    const traversal = await httpJsonRequest(port, 'GET', '/api/media/..%2F..%2F.env');
+    assert.strictEqual(traversal.status, 400);
+
     const badUp = await httpJsonRequest(port, 'POST', '/api/media', {
       filename: 'evil.exe',
       dataBase64: fakePngB64,
     });
     assert.strictEqual(badUp.status, 400);
 
-    // 录入绑定配图的新素材
+    // 录入绑定配图的新素材 + 标星切换 + 复盘摘要接口
     const addRes = await httpJsonRequest(port, 'POST', '/api/ideas', {
       idea: '刚给 ECHO 做了个快捷放素材面板，以后灵感来了直接扔进去。',
       category: '开发实录',
@@ -465,6 +479,14 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
     });
     assert.strictEqual(addRes.status, 200);
     assert.strictEqual(addRes.body.idea.media[0], up.body.filename);
+
+    const starRes = await httpJsonRequest(port, 'POST', `/api/ideas/${addRes.body.idea.id}/star`, {});
+    assert.strictEqual(starRes.status, 200);
+    assert.strictEqual(starRes.body.idea.starred, true);
+
+    const summaryRes = await httpJsonRequest(port, 'GET', '/api/analytics/summary');
+    assert.strictEqual(summaryRes.status, 200);
+    assert.ok(summaryRes.body.report && summaryRes.body.report.report_week);
 
     // 触发生成三版正式候选
     const prepRes = await httpJsonRequest(port, 'POST', '/api/prepare', { mockLlm: true });
@@ -484,6 +506,49 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
     const pre = await httpJsonRequest(port, 'POST', `/api/drafts/${draftId}/publish`, { confirm: false });
     assert.strictEqual(pre.status, 200);
     assert.strictEqual(pre.body.preflightOnly, true);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    cleanupTempDir(dir);
+  }
+});
+
+// 5. 局域网模式（--lan）口令安全校验：无口令 401，带正确口令 200
+test('Studio 局域网安全：--lan 模式无口令拒绝 API 访问，携带口令放行', async () => {
+  const dir = createTempDir();
+  const ideasPath = path.join(dir, 'ideas.json');
+  saveIdeasAtomic(ideasPath, []);
+  const server = createStudioServer({
+    ideasPath,
+    draftsDir: path.join(dir, 'drafts'),
+    analyticsDir: path.join(dir, 'analytics'),
+    mediaDir: path.join(dir, 'media'),
+    lan: true,
+    accessToken: 'campus_wifi_guard_token',
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = server.address().port;
+
+  try {
+    // 静态壳页面允许加载以便输入口令
+    const page = await httpJsonRequest(port, 'GET', '/');
+    assert.strictEqual(page.status, 200);
+
+    // 无口令调用 /api/state 返回 401
+    const unauth = await httpJsonRequest(port, 'GET', '/api/state');
+    assert.strictEqual(unauth.status, 401);
+
+    // 错误口令返回 401
+    const wrong = await httpJsonRequest(port, 'GET', '/api/state', null, {
+      'X-Studio-Token': 'wrong_token',
+    });
+    assert.strictEqual(wrong.status, 401);
+
+    // 正确口令放行并返回 lan.enabled=true
+    const ok = await httpJsonRequest(port, 'GET', '/api/state', null, {
+      'X-Studio-Token': 'campus_wifi_guard_token',
+    });
+    assert.strictEqual(ok.status, 200);
+    assert.strictEqual(ok.body.lan.enabled, true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     cleanupTempDir(dir);
