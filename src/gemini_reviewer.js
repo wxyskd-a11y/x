@@ -5,7 +5,7 @@ const path = require('node:path');
 const { stripBom } = require('./store');
 
 const ROOT_DIR = path.resolve(__dirname, '..');
-const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash';
 
 function loadTextSafe(filePath) {
   if (!filePath || !fs.existsSync(filePath)) {
