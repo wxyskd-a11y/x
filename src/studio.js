@@ -43,6 +43,7 @@ const { DEFAULT_REMOTE_STATE_PATH } = require('./remote');
 const ROOT_DIR = path.resolve(__dirname, '..');
 const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
 const DEFAULT_AUTH_PATH = path.join(ROOT_DIR, 'data', 'studio_auth.json');
+const DEFAULT_PID_PATH = path.join(ROOT_DIR, 'logs', 'studio.pid');
 const SESSION_COOKIE_NAME = 'echo_session';
 const SESSION_TTL_SECONDS = 30 * 24 * 3600; // 30 天免重复登录
 const LOGIN_RATE_MAX = 5;
@@ -886,6 +887,31 @@ function createStudioServer(options = {}) {
   return server;
 }
 
+function cleanupPreviousStudioInstance(pidPath = DEFAULT_PID_PATH) {
+  if (!pidPath || !fs.existsSync(pidPath)) return;
+  try {
+    const oldPid = Number(fs.readFileSync(pidPath, 'utf8').trim());
+    if (Number.isInteger(oldPid) && oldPid > 0 && oldPid !== process.pid) {
+      try {
+        process.kill(oldPid, 'SIGTERM');
+      } catch (_) {
+        // Process already exited
+      }
+    }
+  } catch (_) {
+    // Ignore
+  }
+}
+
+function writeStudioPidFile(pidPath = DEFAULT_PID_PATH) {
+  try {
+    fs.mkdirSync(path.dirname(pidPath), { recursive: true });
+    fs.writeFileSync(pidPath, `${process.pid}\n`, 'utf8');
+  } catch (_) {
+    // Ignore
+  }
+}
+
 function startStudioCli() {
   loadDotEnv(path.join(ROOT_DIR, '.env'));
   const argv = process.argv.slice(2);
@@ -904,6 +930,7 @@ function startStudioCli() {
     }
   }
 
+  cleanupPreviousStudioInstance(DEFAULT_PID_PATH);
   const host = lan ? '0.0.0.0' : '127.0.0.1';
   const server = createStudioServer({ lan });
 
@@ -921,6 +948,7 @@ function startStudioCli() {
   });
 
   server.listen(port, host, () => {
+    writeStudioPidFile(DEFAULT_PID_PATH);
     const localUrl = `http://127.0.0.1:${port}`;
     console.log(
       `[Studio] X-Auto-Echo 随手记 & 选稿工作台已启动（${lan ? '账号密码登录 · 电脑+手机局域网模式' : '仅本机 127.0.0.1'}）`
