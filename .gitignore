@@ -1,0 +1,18 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Runtime logs & previews
+logs/
+
+# Atomic write temp files
+*.tmp
+data/*.tmp
+
+# OS & editor junk
+.DS_Store
+Thumbs.db

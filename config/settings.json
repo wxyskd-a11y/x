@@ -1,0 +1,10 @@
+{
+  "dry_run": true,
+  "max_weighted_chars": 280,
+  "default_cooldown_hours": 48,
+  "default_max_recycles": 5,
+  "allow_urls": false,
+  "similarity_threshold": 0.72,
+  "active_cron": "0 9,12,15,18,21 * * *",
+  "timezone": "Asia/Shanghai"
+}

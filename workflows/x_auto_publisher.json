@@ -1,0 +1,156 @@
+{
+  "name": "X-Auto-Echo 定时发帖工作流（M0 干跑模板）",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## X-Auto-Echo 使用说明\n\n1. **定时节奏**：北京时间每天 `9:00 / 12:00 / 15:00 / 18:00 / 21:00` 触发，深夜自动休眠。\n2. **M0 安全默认**：当前 Execute Command 默认携带 `--dry-run`，仅生成 `logs/dry_run_preview.md`，不会调用真实 X API。\n3. **路径配置**：导入本地 n8n 后，请将 Execute Command 中的项目目录修改为本机实际路径（例如 `C:\\x` 或 `C:\\x_auto`）。\n4. **M1/M2 升级**：M1 验收通过后再移除 `--dry-run` 并将 `config/settings.json` 中 `dry_run` 设为 `false`；M2 可在下方成功/异常分支接入 Discord 或 QQ 通知节点。",
+        "height": 260,
+        "width": 460
+      },
+      "id": "note-setup-guide",
+      "name": "配置说明（导入必读）",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        220,
+        60
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 9,12,15,18,21 * * *"
+            }
+          ]
+        }
+      },
+      "id": "trigger-active-hours",
+      "name": "活跃时段定时触发（9/12/15/18/21点）",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        380
+      ]
+    },
+    {
+      "parameters": {
+        "command": "cd /d C:\\x && node src/run.js --dry-run"
+      },
+      "id": "exec-x-auto-echo",
+      "name": "执行 X-Auto-Echo 引擎（M0 干跑）",
+      "type": "n8n-nodes-base.executeCommand",
+      "typeVersion": 1,
+      "position": [
+        520,
+        380
+      ],
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "cond-exit-code",
+              "leftValue": "={{ $json.exitCode }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if-check-status",
+      "name": "校验执行结果",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        780,
+        380
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "noop-success-hook",
+      "name": "成功占位（M2 接战报通知）",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        280
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "noop-error-hook",
+      "name": "熔断告警占位（M2 接异常通知）",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1040,
+        480
+      ]
+    }
+  ],
+  "connections": {
+    "活跃时段定时触发（9/12/15/18/21点）": {
+      "main": [
+        [
+          {
+            "node": "执行 X-Auto-Echo 引擎（M0 干跑）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "执行 X-Auto-Echo 引擎（M0 干跑）": {
+      "main": [
+        [
+          {
+            "node": "校验执行结果",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "校验执行结果": {
+      "main": [
+        [
+          {
+            "node": "成功占位（M2 接战报通知）",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "熔断告警占位（M2 接异常通知）",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Shanghai"
+  },
+  "pinData": {},
+  "versionId": "m0-initial-template"
+}
