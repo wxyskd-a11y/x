@@ -74,6 +74,7 @@ function parseArgs(argv) {
     reviewDraftId: null,
     reviewValue: null,
     publishDraftId: null,
+    targetIdeaId: null,
     notify: false,
     ideasPath: path.join(ROOT_DIR, 'data', 'ideas.json'),
     sandboxDir: path.join(ROOT_DIR, 'data', 'sandbox'),
@@ -141,6 +142,12 @@ function parseArgs(argv) {
       args.publishDraftId = argv[i + 1];
       if (!args.publishDraftId || args.publishDraftId.startsWith('--')) {
         throw new Error('--publish-approved 需要指定已批准的 draft_id');
+      }
+      i += 1;
+    } else if (token === '--idea') {
+      args.targetIdeaId = argv[i + 1];
+      if (!args.targetIdeaId || args.targetIdeaId.startsWith('--')) {
+        throw new Error('--idea 需要指定具体的观点 ID，例如 --idea idea_002');
       }
       i += 1;
     } else if (token === '--notify') {
@@ -760,12 +767,47 @@ async function prepareFormalDraft(options = {}) {
       const ideas = loadIdeas(formalIdeasPath);
       const activeDraftIds = getActiveDraftIdeaIds(draftsDir, ideas);
 
-      const { selection, skipReason, message } = selectNextIdeaDetailed(
-        ideas,
-        settings,
-        effectiveNow,
-        { activeDraftIdeaIds: activeDraftIds }
-      );
+      let selection = null;
+      let skipReason = null;
+      let message = null;
+
+      if (options.ideaId) {
+        const picked = ideas.find((i) => i && i.id === options.ideaId);
+        if (!picked) {
+          return {
+            status: 'error',
+            reason: 'idea_not_found',
+            error: `未找到指定的素材：${options.ideaId}`,
+          };
+        }
+        if (!picked.idea || !String(picked.idea).trim()) {
+          return {
+            status: 'error',
+            reason: 'empty_idea',
+            error: `指定素材 ${options.ideaId} 正文为空`,
+          };
+        }
+        const postCount = Number.isFinite(picked.post_count) ? picked.post_count : 0;
+        const historyLen = Array.isArray(picked.history) ? picked.history.length : 0;
+        const { RECYCLE_ANGLES } = require('./selector');
+        const mode = postCount > 0 ? 'recycle' : 'new';
+        selection = {
+          idea: picked,
+          mode,
+          angle:
+            mode === 'recycle'
+              ? RECYCLE_ANGLES[historyLen % RECYCLE_ANGLES.length]
+              : picked.style || picked.category || '吐槽',
+          round: postCount + 1,
+        };
+      } else {
+        const selRes = selectNextIdeaDetailed(ideas, settings, effectiveNow, {
+          activeDraftIdeaIds: activeDraftIds,
+        });
+        selection = selRes.selection;
+        skipReason = selRes.skipReason;
+        message = selRes.message;
+      }
 
       if (!selection) {
         return { status: 'skipped', reason: skipReason, message };
@@ -960,7 +1002,10 @@ async function main() {
     }
 
     if (args.mode === 'prepare') {
-      const res = await prepareFormalDraft(args);
+      const res = await prepareFormalDraft({
+        ...args,
+        ideaId: args.targetIdeaId || null,
+      });
       if (res.status === 'skipped' || res.status === 'needs_material') {
         console.log(`[X-Auto-Echo] 本次未生成新候选：${res.message}`);
         return;

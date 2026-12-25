@@ -495,11 +495,42 @@ test('Studio 工作台：上传素材配图 -> 录入观点 -> 生成三版 -> �
     assert.strictEqual(summaryRes.status, 200);
     assert.ok(summaryRes.body.report && summaryRes.body.report.report_week);
 
-    // 触发生成三版正式候选
+    // 录入第二条素材，验证手动指定 ideaId 直接为指定素材出三版，并支持编辑与删除
+    const addRes2 = await httpJsonRequest(port, 'POST', '/api/ideas', {
+      idea: '第二条素材：手动点哪条就给哪条出三版。',
+      category: '日常吐槽',
+      style: '吐槽',
+    });
+    assert.strictEqual(addRes2.status, 200);
+    const secondId = addRes2.body.idea.id;
+
+    const editIdeaRes = await httpJsonRequest(port, 'POST', `/api/ideas/${secondId}/update`, {
+      idea: '第二条素材（已编辑）：点哪条就给哪条出三版。',
+      category: '开发实录',
+      status: 'pending',
+    });
+    assert.strictEqual(editIdeaRes.status, 200);
+    assert.strictEqual(editIdeaRes.body.idea.category, '开发实录');
+
+    // 指定 secondId 出三版（跳过排在前面的第一条）
+    const prepTargeted = await httpJsonRequest(port, 'POST', '/api/prepare', {
+      ideaId: secondId,
+      mockLlm: true,
+    });
+    assert.strictEqual(prepTargeted.status, 200);
+    assert.strictEqual(prepTargeted.body.status, 'prepared');
+    assert.strictEqual(prepTargeted.body.draft.idea_id, secondId);
+
+    // 触发自动抽第一条出三版
     const prepRes = await httpJsonRequest(port, 'POST', '/api/prepare', { mockLlm: true });
     assert.strictEqual(prepRes.status, 200);
     assert.strictEqual(prepRes.body.status, 'prepared');
     const draftId = prepRes.body.draft.draft_id;
+
+    // 删除未发过的第二条素材
+    const delRes = await httpJsonRequest(port, 'POST', `/api/ideas/${secondId}/delete`, {});
+    assert.strictEqual(delRes.status, 200);
+    assert.strictEqual(delRes.body.action, 'deleted');
 
     // 切候选 -> 手改 -> 批准 -> 预检
     const sel = await httpJsonRequest(port, 'POST', `/api/drafts/${draftId}/select`, { variant: 'banter' });

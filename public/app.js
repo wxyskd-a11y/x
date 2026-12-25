@@ -241,8 +241,8 @@
       renderAttachedMedia();
       toast(`已入库：${added.idea.id}`);
       if (andGenerate && added.idea.status === 'pending') {
-        toast('正在调用 Codex 只读沙盒生成三版候选（约 15~30 秒）...', 25000);
-        await api('POST', '/api/prepare', {});
+        toast(`正在用你刚录入的 ${added.idea.id} 调用 Codex 生成三版候选...`, 25000);
+        await api('POST', '/api/prepare', { ideaId: added.idea.id });
         toast('三版候选好了，切到“选稿”挑一版吧！');
         await loadState();
         switchTab('review');
@@ -257,11 +257,16 @@
     }
   }
 
-  async function triggerPrepare(btn) {
+  async function triggerPrepare(btn, ideaId = null) {
     if (btn) btn.disabled = true;
     try {
-      toast('正在调用 Codex 生成三版候选（绝不自动发帖）...', 25000);
-      const res = await api('POST', '/api/prepare', {});
+      toast(
+        ideaId
+          ? `正在用你选中的 ${ideaId} 调用 Codex 生成三版候选...`
+          : '正在调用 Codex 生成三版候选（绝不自动发帖）...',
+        25000
+      );
+      const res = await api('POST', '/api/prepare', ideaId ? { ideaId } : {});
       if (res.status === 'prepared') {
         toast(`新候选就绪：${res.draft.draft_id}`);
         await loadState();
@@ -279,7 +284,10 @@
   document.getElementById('btnAdd').addEventListener('click', () => submitIdea(false));
   document.getElementById('btnAddAndGen').addEventListener('click', () => submitIdea(true));
   document.getElementById('btnGenNext').addEventListener('click', function () { triggerPrepare(this); });
-  document.getElementById('btnGenFromReview').addEventListener('click', function () { triggerPrepare(this); });
+  document.getElementById('btnGenFromReview').addEventListener('click', function () {
+    const selectedId = document.getElementById('pickIdeaSelect').value || null;
+    triggerPrepare(this, selectedId);
+  });
   document.getElementById('ideaInput').addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
       e.preventDefault();
@@ -287,7 +295,7 @@
     }
   });
 
-  // 渲染最新录入 + 素材库
+  // 渲染最新录入 + 素材库（支持手动选中任意一条直接出三版 / 编辑 / 标星 / 删除）
   function renderIdeaRow(item, compact = false) {
     const mediaThumbs = Array.isArray(item.media) && item.media.length > 0
       ? `<div class="media-thumbs">${item.media
@@ -298,24 +306,49 @@
           )
           .join('')}</div>`
       : '';
-    return `<div class="idea-item">
-      <div style="min-width:0;flex:1;">
-        <div class="idea-meta">
-          <strong>${esc(item.id)}</strong> · ${esc(item.category || '未分类')} / ${esc(item.style || '')} ·
-          <code>${esc(item.status)}</code> · 已发 ${item.post_count || 0}/${item.max_recycles || 3}
+    return `<div class="idea-item" style="flex-direction:column;gap:8px;">
+      <div style="width:100%;display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+        <div style="min-width:0;flex:1;">
+          <div class="idea-meta">
+            <strong>${esc(item.id)}</strong> · ${esc(item.category || '未分类')} / ${esc(item.style || '')} ·
+            <code>${esc(item.status)}</code> · 已发 ${item.post_count || 0}/${item.max_recycles || 3}
+          </div>
+          <div class="idea-body">${esc(item.idea)}</div>
+          ${compact ? '' : mediaThumbs}
         </div>
-        <div class="idea-body">${esc(item.idea)}</div>
-        ${compact ? '' : mediaThumbs}
       </div>
-      ${
-        compact
-          ? ''
-          : `<button type="button" class="star-btn ${item.starred ? 'starred' : ''}" data-star-id="${esc(item.id)}" title="标星爆款优先深挖">${item.starred ? '★ 已标星' : '☆ 标星'}</button>`
-      }
+      <div class="row" style="margin-top:0;gap:6px;">
+        <button type="button" class="btn good sm" data-gen-idea-id="${esc(item.id)}">✨ 就写这条</button>
+        ${
+          compact
+            ? ''
+            : `<button type="button" class="btn sec sm" data-edit-idea-id="${esc(item.id)}">✏️ 编辑</button>
+               <button type="button" class="star-btn ${item.starred ? 'starred' : ''}" data-star-id="${esc(item.id)}">${item.starred ? '★ 已标星' : '☆ 标星'}</button>
+               <button type="button" class="btn bad sm" data-del-idea-id="${esc(item.id)}">${(item.post_count || 0) > 0 ? '归档' : '删除'}</button>`
+        }
+      </div>
     </div>`;
   }
 
+  function renderPickIdeaDropdown() {
+    const sel = document.getElementById('pickIdeaSelect');
+    if (!sel) return;
+    const prevVal = sel.value;
+    const opts = ['<option value="">自动按优先级抽下一条</option>'];
+    for (const item of appState.ideas.slice().reverse()) {
+      const shortTxt = String(item.idea || '').replace(/\s+/g, ' ').slice(0, 22);
+      opts.push(
+        `<option value="${esc(item.id)}">${esc(item.id)} [${esc(item.status)}] ${esc(shortTxt)}...</option>`
+      );
+    }
+    sel.innerHTML = opts.join('');
+    if (prevVal && appState.ideas.some((i) => i.id === prevVal)) {
+      sel.value = prevVal;
+    }
+  }
+
   function renderIdeas() {
+    renderPickIdeaDropdown();
     const recentBox = document.getElementById('recentIdeasBox');
     const latest3 = appState.ideas.slice().reverse().slice(0, 3);
     recentBox.innerHTML = latest3.length
@@ -339,15 +372,68 @@
       : '<div class="muted">没有匹配的素材。</div>';
   }
 
-  document.getElementById('ideasContainer').addEventListener('click', async (e) => {
-    const btn = e.target.closest('[data-star-id]');
-    if (!btn) return;
-    const id = btn.getAttribute('data-star-id');
+  async function handleIdeaListClick(e) {
+    const genBtn = e.target.closest('[data-gen-idea-id]');
+    if (genBtn) {
+      await triggerPrepare(genBtn, genBtn.getAttribute('data-gen-idea-id'));
+      return;
+    }
+    const starBtn = e.target.closest('[data-star-id]');
+    if (starBtn) {
+      try {
+        await api('POST', `/api/ideas/${encodeURIComponent(starBtn.getAttribute('data-star-id'))}/star`, {});
+        await loadState();
+      } catch (err) {
+        toast(`标星失败：${err.message}`);
+      }
+      return;
+    }
+    const editBtn = e.target.closest('[data-edit-idea-id]');
+    if (editBtn) {
+      const id = editBtn.getAttribute('data-edit-idea-id');
+      const item = appState.ideas.find((i) => i.id === id);
+      if (!item) return;
+      document.getElementById('editIdeaId').value = item.id;
+      document.getElementById('editIdeaText').value = item.idea || '';
+      document.getElementById('editIdeaCat').value = item.category || '踩坑避雷';
+      document.getElementById('editIdeaStatus').value = item.status || 'pending';
+      document.getElementById('editIdeaModal').hidden = false;
+      return;
+    }
+    const delBtn = e.target.closest('[data-del-idea-id]');
+    if (delBtn) {
+      const id = delBtn.getAttribute('data-del-idea-id');
+      if (!window.confirm(`确定删除/归档素材 ${id} 吗？`)) return;
+      try {
+        const res = await api('POST', `/api/ideas/${encodeURIComponent(id)}/delete`, {});
+        toast(res.action === 'archived' ? `已归档素材 ${id}（保留历史）` : `已删除素材 ${id}`);
+        await loadState();
+      } catch (err) {
+        toast(`操作失败：${err.message}`);
+      }
+    }
+  }
+
+  document.getElementById('ideasContainer').addEventListener('click', handleIdeaListClick);
+  document.getElementById('recentIdeasBox').addEventListener('click', handleIdeaListClick);
+
+  document.getElementById('btnEditIdeaCancel').addEventListener('click', () => {
+    document.getElementById('editIdeaModal').hidden = true;
+  });
+  document.getElementById('editIdeaForm').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const id = document.getElementById('editIdeaId').value;
     try {
-      await api('POST', `/api/ideas/${encodeURIComponent(id)}/star`, {});
+      await api('POST', `/api/ideas/${encodeURIComponent(id)}/update`, {
+        idea: document.getElementById('editIdeaText').value,
+        category: document.getElementById('editIdeaCat').value,
+        status: document.getElementById('editIdeaStatus').value,
+      });
+      document.getElementById('editIdeaModal').hidden = true;
+      toast(`已保存素材 ${id}`);
       await loadState();
     } catch (err) {
-      toast(`标星失败：${err.message}`);
+      toast(`保存失败：${err.message}`, 4500);
     }
   });
 

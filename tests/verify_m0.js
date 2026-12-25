@@ -451,7 +451,34 @@ test('CLI E2E：干跑前后正式库 SHA-256 一致，沙盒内完成新观点�
     const previewPath = path.join(dir, 'dry_run_preview.md');
     const errorLogPath = path.join(dir, 'errors.log');
 
-    fs.copyFileSync(path.join(ROOT_DIR, 'data', 'ideas.json'), ideasPath);
+    saveIdeasAtomic(ideasPath, [
+      {
+        id: 'idea_001',
+        status: 'pending',
+        priority: 1,
+        starred: false,
+        style: '避坑',
+        idea: '用GPT和Gemini一起写Project ECHO最大的坑，是让它俩同时改同一份状态代码，接口没定死的话互相覆盖比我debug还快，现在我只让GPT定架构和修报错，Gemini吃全仓库改UI。',
+        max_recycles: 5,
+        cooldown_hours: 48,
+        post_count: 0,
+        last_posted_at: null,
+        history: [],
+      },
+      {
+        id: 'idea_002',
+        status: 'pending',
+        priority: 2,
+        starred: false,
+        style: '观点',
+        idea: '很多人觉得离线桌面AI助手没必要，但我自己写代码专注的时候根本不想切浏览器，也不想聊天记录全传云端，默认离线+按需接API才是最舒服的形态。',
+        max_recycles: 5,
+        cooldown_hours: 48,
+        post_count: 0,
+        last_posted_at: null,
+        history: [],
+      },
+    ]);
     const formalShaBefore = sha256File(ideasPath);
 
     const runCli = (extraArgs = []) =>

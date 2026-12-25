@@ -13,6 +13,7 @@ const {
   saveIdeasAtomic,
   saveJsonAtomic,
   readJson,
+  backupFile,
   addIdeaToStore,
 } = require('./store');
 const {
@@ -617,6 +618,64 @@ function createStudioServer(options = {}) {
         return;
       }
 
+      const updateIdeaMatch = pathname.match(/^\/api\/ideas\/([^/]+)\/update$/);
+      if (req.method === 'POST' && updateIdeaMatch) {
+        const ideaId = decodeURIComponent(updateIdeaMatch[1]);
+        const body = await readJsonBody(req);
+        const ideas = loadIdeas(ideasPath);
+        let target = null;
+        const allowedStatuses = new Set(['pending', 'draft', 'posted', 'archived']);
+        const updated = ideas.map((item) => {
+          if (item.id !== ideaId) return item;
+          const nextIdeaText =
+            body.idea !== undefined ? String(body.idea).trim() : item.idea;
+          if (!nextIdeaText) {
+            throw new Error('观点内容不能为空');
+          }
+          const nextStatus =
+            body.status && allowedStatuses.has(body.status) ? body.status : item.status;
+          target = {
+            ...item,
+            idea: nextIdeaText,
+            category: body.category !== undefined ? String(body.category).trim() || item.category : item.category,
+            style: body.style !== undefined ? String(body.style).trim() || item.style : item.style,
+            status: nextStatus,
+          };
+          return target;
+        });
+        if (!target) {
+          sendJson(res, 404, { ok: false, error: `未找到素材：${ideaId}` });
+          return;
+        }
+        backupFile(ideasPath);
+        saveIdeasAtomic(ideasPath, updated);
+        sendJson(res, 200, { ok: true, idea: target });
+        return;
+      }
+
+      const deleteIdeaMatch = pathname.match(/^\/api\/ideas\/([^/]+)\/delete$/);
+      if (req.method === 'POST' && deleteIdeaMatch) {
+        const ideaId = decodeURIComponent(deleteIdeaMatch[1]);
+        const ideas = loadIdeas(ideasPath);
+        const target = ideas.find((i) => i && i.id === ideaId);
+        if (!target) {
+          sendJson(res, 404, { ok: false, error: `未找到素材：${ideaId}` });
+          return;
+        }
+        backupFile(ideasPath);
+        // 已有真实发布历史的观点改为归档以防丢失历史数据；未发过的直接移除
+        if ((target.post_count || 0) > 0 || (Array.isArray(target.history) && target.history.length > 0)) {
+          const archived = ideas.map((i) => (i.id === ideaId ? { ...i, status: 'archived' } : i));
+          saveIdeasAtomic(ideasPath, archived);
+          sendJson(res, 200, { ok: true, action: 'archived', ideaId });
+          return;
+        }
+        const remaining = ideas.filter((i) => i.id !== ideaId);
+        saveIdeasAtomic(ideasPath, remaining);
+        sendJson(res, 200, { ok: true, action: 'deleted', ideaId });
+        return;
+      }
+
       if (req.method === 'POST' && pathname === '/api/prepare') {
         const body = await readJsonBody(req);
         const result = await prepareFormalDraft({
@@ -626,6 +685,7 @@ function createStudioServer(options = {}) {
           settingsPath,
           configDir,
           previewPath,
+          ideaId: body.ideaId ? String(body.ideaId).trim() : null,
           mockLlm: body.mockLlm === true || options.mockLlm === true,
           mockGemini: options.mockGemini === true,
           codexExec: options.codexExec,

@@ -69,6 +69,43 @@
       </div>
     </div>
 
+    <!-- 编辑素材弹层 -->
+    <div class="modal-backdrop" id="editIdeaModal" hidden>
+      <form class="modal-card" id="editIdeaForm">
+        <h3>✏️ 编辑素材</h3>
+        <input type="hidden" id="editIdeaId" />
+        <div class="field-group">
+          <div class="field-label">大白话正文</div>
+          <textarea id="editIdeaText" rows="4" required></textarea>
+        </div>
+        <div class="viral-meta-grid" style="grid-template-columns:1fr 1fr;">
+          <div>
+            <div class="field-label">分类</div>
+            <select id="editIdeaCat" class="select-input">
+              <option value="踩坑避雷">踩坑避雷</option>
+              <option value="开发实录">开发实录</option>
+              <option value="AI 工作流">AI 工作流</option>
+              <option value="日常吐槽">日常吐槽</option>
+              <option value="个人观点">个人观点</option>
+            </select>
+          </div>
+          <div>
+            <div class="field-label">状态</div>
+            <select id="editIdeaStatus" class="select-input">
+              <option value="pending">待发 (pending)</option>
+              <option value="draft">草稿 (draft)</option>
+              <option value="posted">已发 (posted)</option>
+              <option value="archived">归档 (archived)</option>
+            </select>
+          </div>
+        </div>
+        <div class="row end">
+          <button type="button" class="btn sec" id="btnEditIdeaCancel">取消</button>
+          <button type="submit" class="btn primary">保存修改</button>
+        </div>
+      </form>
+    </div>
+
     <main class="main-content">
       <!-- Tab 1: 随手记放素材 -->
       <section class="tab-panel active" id="tab-intake">
@@ -142,7 +179,12 @@
             <button type="button" class="chip" data-val="recorded">已发布</button>
             <button type="button" class="chip" data-val="all">全部</button>
           </div>
-          <button type="button" class="btn good sm" id="btnGenFromReview">+ 抽一条出三版</button>
+          <div class="row" style="margin-top:0;gap:8px;">
+            <select id="pickIdeaSelect" class="select-input" style="width:auto;min-width:180px;max-width:260px;padding:7px 10px;font-size:13px;">
+              <option value="">自动按优先级抽下一条</option>
+            </select>
+            <button type="button" class="btn good sm" id="btnGenFromReview">✨ 立即出三版</button>
+          </div>
         </div>
         <div id="draftsContainer" class="draft-list"></div>
       </section>
